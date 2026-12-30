@@ -1,6 +1,12 @@
 package com.rhythmwave.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.audiofx.Visualizer
+import android.view.SurfaceView
+import android.widget.FrameLayout
 import android.net.Uri
 import android.os.Bundle
 import android.webkit.WebChromeClient
@@ -60,6 +66,8 @@ private fun RhythmWaveScreen() {
     var videoId by remember { mutableStateOf<String?>(null) }
     var localVideo by remember { mutableStateOf<Uri?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var audioLevel by remember { mutableFloatStateOf(0f) }
+    var hasAudioPermission by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) }
 
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -71,9 +79,17 @@ private fun RhythmWaveScreen() {
                 )
             } catch (_: Exception) { }
             localVideo = uri
+            audioLevel = 0f
             videoId = null
             error = null
         }
+    }
+
+    val audioPermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+        videoPicker.launch(arrayOf("video/*"))
     }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
@@ -88,7 +104,7 @@ private fun RhythmWaveScreen() {
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { videoPicker.launch(arrayOf("video/*")) },
+                    onClick = { if (hasAudioPermission) videoPicker.launch(arrayOf("video/*")) else audioPermission.launch(Manifest.permission.RECORD_AUDIO) },
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = Purple)
                 ) { Text("МОЁ ВИДЕО") }
@@ -129,7 +145,7 @@ private fun RhythmWaveScreen() {
                 contentAlignment = Alignment.Center
             ) {
                 when {
-                    localVideo != null -> LocalVideoPlayer(localVideo!!, Modifier.fillMaxSize())
+                    localVideo != null -> LocalVideoPlayer(localVideo!!, Modifier.fillMaxSize(), hasAudioPermission) { audioLevel = it }
                     videoId != null -> YoutubePlayer(videoId!!, Modifier.fillMaxSize())
                     else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("VIDEO PLAYER", color = Color(0xFF77778A), fontSize = 13.sp)
@@ -141,7 +157,7 @@ private fun RhythmWaveScreen() {
 
             Spacer(Modifier.height(8.dp))
             Text("LIVE WAVE", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Waveform(Modifier.fillMaxWidth().height(70.dp), speed, sensitivity, playing)
+            Waveform(Modifier.fillMaxWidth().height(70.dp), speed, sensitivity, playing, audioLevel)
             Text("Bass sensitivity", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
             Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.1f..1.5f)
             Text("Wave speed", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
@@ -172,32 +188,69 @@ private fun extractYoutubeId(raw: String): String? {
 }
 
 @Composable
-private fun LocalVideoPlayer(uri: Uri, modifier: Modifier = Modifier) {
+private fun LocalVideoPlayer(uri: Uri, modifier: Modifier = Modifier, captureAudio: Boolean, onAudioLevel: (Float) -> Unit) {
+    val latestCallback by rememberUpdatedState(onAudioLevel)
     AndroidView(
         modifier = modifier,
-        factory = { context ->
-            VideoView(context).apply {
-                val controller = MediaController(context)
-                controller.setAnchorView(this)
-                setMediaController(controller)
-                setOnPreparedListener { player ->
-                    player.isLooping = false
-                    start()
-                }
-                setVideoURI(uri)
-            }
-        },
-        update = { view ->
-            if (view.tag != uri.toString()) {
-                view.tag = uri.toString()
-                view.setOnPreparedListener { player -> player.isLooping = false; view.start() }
-                view.setVideoURI(uri)
-            }
-        }
+        factory = { context -> LocalVideoSurface(context).apply { load(uri, captureAudio) { latestCallback(it) } } },
+        update = { view -> if (view.currentUri != uri) view.load(uri, captureAudio) { latestCallback(it) } },
+        onRelease = { it.release() }
     )
 }
 
-@Composable
+private class LocalVideoSurface(context: android.content.Context) : FrameLayout(context) {
+    var currentUri: Uri? = null
+        private set
+    private var player: MediaPlayer? = null
+    private var visualizer: Visualizer? = null
+    private val videoSurface = SurfaceView(context)
+
+    init { addView(videoSurface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
+
+    fun load(uri: Uri, captureAudio: Boolean, onLevel: (Float) -> Unit) {
+        release()
+        currentUri = uri
+        val media = MediaPlayer()
+        player = media
+        media.setOnPreparedListener { mp ->
+            if (captureAudio) {
+                try {
+                    val effect = Visualizer(mp.audioSessionId)
+                    effect.captureSize = Visualizer.getCaptureSizeRange()[1]
+                    effect.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                        override fun onWaveFormDataCapture(v: Visualizer, data: ByteArray, samplingRate: Int) {
+                            var sum = 0.0
+                            for (sample in data) { val n = sample.toInt(); sum += n * n }
+                            val rms = kotlin.math.sqrt(sum / data.size.coerceAtLeast(1)).toFloat()
+                            onLevel((rms / 90f).coerceIn(0f, 1f))
+                        }
+                        override fun onFftDataCapture(v: Visualizer, data: ByteArray, samplingRate: Int) = Unit
+                    }, Visualizer.getMaxCaptureRate() / 2, true, false)
+                    effect.enabled = true
+                    visualizer = effect
+                } catch (_: Exception) { onLevel(0f) }
+            } else onLevel(0f)
+            mp.start()
+        }
+        media.setOnErrorListener { _, _, _ -> onLevel(0f); true }
+        try {
+            media.setDataSource(context, uri)
+            media.setSurface(videoSurface.holder.surface)
+            media.isLooping = false
+            media.prepareAsync()
+        } catch (_: Exception) { onLevel(0f) }
+    }
+
+    fun release() {
+        try { visualizer?.enabled = false } catch (_: Exception) { }
+        try { visualizer?.release() } catch (_: Exception) { }
+        visualizer = null
+        try { player?.stop() } catch (_: Exception) { }
+        try { player?.release() } catch (_: Exception) { }
+        player = null
+    }
+}
+
 private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
@@ -230,7 +283,7 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Waveform(modifier: Modifier, speed: Float, sensitivity: Float, playing: Boolean) {
+private fun Waveform(modifier: Modifier, speed: Float, sensitivity: Float, playing: Boolean, audioLevel: Float) {
     val transition = rememberInfiniteTransition(label = "wave")
     val phase by transition.animateFloat(
         initialValue = 0f,
@@ -244,8 +297,8 @@ private fun Waveform(modifier: Modifier, speed: Float, sensitivity: Float, playi
     Canvas(modifier = modifier) {
         val centerY = size.height / 2f
         val path = Path()
-        val amplitude = size.height * 0.25f * sensitivity
-        val pulse = if (playing) 1f else 0.12f
+        val amplitude = size.height * (0.10f + audioLevel * 0.42f) * sensitivity
+        val pulse = if (playing) (0.25f + audioLevel * 1.5f) else 0.12f
         val steps = (size.width * 3f).toInt().coerceAtLeast(2)
         for (i in 0..steps) {
             val x = size.width * i / steps
