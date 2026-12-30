@@ -127,17 +127,22 @@ private fun Waveform(
     Canvas(modifier = modifier) {
         val centerY = size.height / 2f
         val path = Path()
-        val amplitude = size.height * 0.22f * sensitivity
-        val steps = size.width.toInt().coerceAtLeast(1)
+        val amplitude = size.height * 0.25f * sensitivity
+        val pulse = if (playing) 1f else 0.12f
+        // Dense sampling plus a clean sine curve keeps the line continuous and silky.
+        val steps = (size.width * 3f).toInt().coerceAtLeast(2)
         for (i in 0..steps) {
             val x = size.width * i / steps
             val progress = i.toFloat() / steps
-            val envelope = 0.72f + 0.28f * sin(progress * 5f * PI.toFloat() + phase)
-            val pulse = if (playing) 1f else 0.12f
-            val y = centerY + sin(progress * 5.2f * 2f * PI.toFloat() + phase) * amplitude * envelope * pulse
+            val angle = progress * 5.0f * 2f * PI.toFloat() + phase
+            val fundamental = sin(angle)
+            val softHarmonic = 0.08f * sin(angle * 2f + 0.35f)
+            val y = centerY + (fundamental + softHarmonic) * amplitude * pulse
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawLine(Color(0xFF45404F), Offset(0f, centerY), Offset(size.width, centerY), 1.dp.toPx())
-        drawPath(path, Purple, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+        // Subtle outer glow under the main continuous stroke.
+        drawPath(path, Purple.copy(alpha = 0.20f), style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(path, Purple, style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round))
     }
 }
