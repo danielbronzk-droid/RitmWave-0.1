@@ -338,29 +338,77 @@ private fun Waveform(
     durationMs: Long,
     sensitivity: Float
 ) {
+    // The playhead stays fixed in the middle. Past travels out to the left;
+    // already-analyzed upcoming audio is visible to the right.
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val smoothedProgress by animateFloatAsState(progress, tween(35), label = "video-progress")
 
     Canvas(modifier = modifier) {
-        val centerY = size.height * 0.5f
-        val maxRise = centerY - 7.dp.toPx()
-        drawLine(Color(0xFF57515F), Offset(0f, centerY), Offset(size.width, centerY), 1.5.dp.toPx())
+        val baseline = size.height - 12.dp.toPx()
+        val maxRise = size.height - 24.dp.toPx()
+        val centerX = size.width * 0.5f
+        val visibleMs = 8000f
+
+        drawLine(
+            color = Color(0xFF77717F),
+            start = Offset(0f, baseline),
+            end = Offset(size.width, baseline),
+            strokeWidth = 1.4.dp.toPx()
+        )
+
         if (samples.isEmpty() || durationMs <= 0L) return@Canvas
 
         val currentMs = smoothedProgress * durationMs
-        val visibleMs = 8000f
         val path = Path()
         val points = size.width.toInt().coerceAtLeast(2)
+        val values = FloatArray(points + 1)
+        val ys = FloatArray(points + 1)
+
         for (i in 0..points) {
             val x = size.width * i / points
-            // Current audio is at the right edge; upcoming audio is shown to its left.
-            val timeMs = currentMs + (1f - i.toFloat() / points) * visibleMs
+            // The center is the current playback time. Right side is upcoming audio.
+            val timeMs = currentMs + (x / size.width - 0.5f) * visibleMs
             val sampleIndex = (timeMs / 50f).toInt()
             val raw = if (sampleIndex in samples.indices) samples[sampleIndex] else 0f
-            val y = centerY - maxRise * (raw * sensitivity.coerceIn(0.4f, 2.2f)).coerceIn(0f, 1f)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            values[i] = (raw * sensitivity.coerceIn(0.4f, 2.2f)).coerceIn(0f, 1f)
+            ys[i] = baseline - maxRise * values[i]
         }
-        drawPath(path, Purple.copy(alpha = 0.22f), style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round))
-        drawPath(path, Purple, style = Stroke(width = 2.7.dp.toPx(), cap = StrokeCap.Round))
+
+        // Smooth the sampled envelope into continuous rounded waveform peaks.
+        path.moveTo(0f, baseline)
+        for (i in 0 until points) {
+            val x0 = size.width * i / points
+            val x1 = size.width * (i + 1) / points
+            val midX = (x0 + x1) * 0.5f
+            val midY = (ys[i] + ys[i + 1]) * 0.5f
+            path.quadraticTo(x0, ys[i], midX, midY)
+        }
+        path.lineTo(size.width, baseline)
+
+        drawPath(
+            path,
+            color = Purple.copy(alpha = 0.20f),
+            style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round)
+        )
+        drawPath(
+            path,
+            color = Purple,
+            style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+        )
+
+        // Fixed center playhead marker, vertically following the audio at this instant.
+        val centerIndex = (points / 2).coerceIn(0, ys.lastIndex)
+        val markerY = ys[centerIndex]
+        drawCircle(
+            color = Color.White.copy(alpha = 0.92f),
+            radius = 5.2.dp.toPx(),
+            center = Offset(centerX, markerY),
+            style = Stroke(width = 1.5.dp.toPx())
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.12f),
+            radius = 2.dp.toPx(),
+            center = Offset(centerX, markerY)
+        )
     }
 }
