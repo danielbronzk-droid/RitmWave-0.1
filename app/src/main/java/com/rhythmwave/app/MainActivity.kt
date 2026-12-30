@@ -244,9 +244,10 @@ private suspend fun analyzeAudio(context: Context, uri: Uri): FloatArray = withC
         if (audioTrack < 0 || format == null) return@withContext floatArrayOf()
         extractor.selectTrack(audioTrack)
         val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext floatArrayOf()
-        decoder = MediaCodec.createDecoderByType(mime)
-        decoder.configure(format, null, null, 0)
-        decoder.start()
+        val codec = MediaCodec.createDecoderByType(mime)
+        decoder = codec
+        codec.configure(format, null, null, 0)
+        codec.start()
 
         val info = MediaCodec.BufferInfo()
         var inputDone = false
@@ -260,30 +261,30 @@ private suspend fun analyzeAudio(context: Context, uri: Uri): FloatArray = withC
 
         while (!outputDone) {
             if (!inputDone) {
-                val inputIndex = decoder.dequeueInputBuffer(10000)
+                val inputIndex = codec.dequeueInputBuffer(10000)
                 if (inputIndex >= 0) {
-                    val input = decoder.getInputBuffer(inputIndex)!!
+                    val input = codec.getInputBuffer(inputIndex)!!
                     input.clear()
                     val size = extractor.readSampleData(input, 0)
                     if (size < 0) {
-                        decoder.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         inputDone = true
                     } else {
-                        decoder.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                        codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
                         extractor.advance()
                     }
                 }
             }
 
-            val outputIndex = decoder.dequeueOutputBuffer(info, 10000)
+            val outputIndex = codec.dequeueOutputBuffer(info, 10000)
             if (outputIndex >= 0) {
-                val output = decoder.getOutputBuffer(outputIndex)
+                val output = codec.getOutputBuffer(outputIndex)
                 if (output != null && info.size > 0) {
                     output.order(ByteOrder.LITTLE_ENDIAN)
                     output.position(info.offset)
                     output.limit(info.offset + info.size)
-                    val encoding = if (decoder.outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
-                        decoder.outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else android.media.AudioFormat.ENCODING_PCM_16BIT
+                    val encoding = if (codec.outputFormat.containsKey("pcm-encoding"))
+                        codec.outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else android.media.AudioFormat.ENCODING_PCM_16BIT
                     if (encoding == android.media.AudioFormat.ENCODING_PCM_FLOAT) {
                         while (output.remaining() >= 4) {
                             val value = output.float.toDouble()
@@ -309,9 +310,9 @@ private suspend fun analyzeAudio(context: Context, uri: Uri): FloatArray = withC
                     }
                 }
                 outputDone = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                decoder.releaseOutputBuffer(outputIndex, false)
+                codec.releaseOutputBuffer(outputIndex, false)
             } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                val outFormat = decoder.outputFormat
+                val outFormat = codec.outputFormat
                 if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             }
