@@ -140,28 +140,26 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
             WebView(context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = true
+                settings.loadsImagesAutomatically = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                webChromeClient = android.webkit.WebChromeClient()
                 webViewClient = WebViewClient()
+
+                android.webkit.CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    setAcceptThirdPartyCookies(this@apply, true)
+                }
+
                 setBackgroundColor(android.graphics.Color.BLACK)
             }
         },
         update = { webView ->
-            if (webView.tag != videoId) {
-                webView.tag = videoId
-                val html = """
-                    <!DOCTYPE html><html><head>
-                    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
-                    <style>
-                    html,body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
-                    iframe { position:absolute; width:100%; height:100%; border:0; }
-                    </style></head><body>
-                    <iframe src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
-                    title="YouTube video player"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                    allowfullscreen></iframe>
-                    </body></html>
-                """.trimIndent()
-                webView.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
+            val targetUrl = "https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+            if (webView.tag != targetUrl) {
+                webView.tag = targetUrl
+                webView.loadUrl(targetUrl)
             }
         }
     )
