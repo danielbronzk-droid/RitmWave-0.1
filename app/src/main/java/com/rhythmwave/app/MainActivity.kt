@@ -141,24 +141,49 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.loadsImagesAutomatically = true
-                settings.mediaPlaybackRequiresUserGesture = false
+                settings.mediaPlaybackRequiresUserGesture = true
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-
                 webChromeClient = android.webkit.WebChromeClient()
                 webViewClient = WebViewClient()
-
-                val cookieManager = android.webkit.CookieManager.getInstance()
-                cookieManager.setAcceptCookie(true)
-                cookieManager.setAcceptThirdPartyCookies(this, true)
-
+                android.webkit.CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    setAcceptThirdPartyCookies(this@apply, true)
+                }
                 setBackgroundColor(android.graphics.Color.BLACK)
             }
         },
         update = { webView ->
-            val targetUrl = "https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
-            if (webView.tag != targetUrl) {
-                webView.tag = targetUrl
-                webView.loadUrl(targetUrl)
+            if (webView.tag != videoId) {
+                webView.tag = videoId
+                val html = """
+                    <!DOCTYPE html>
+                    <html>
+                    <head>
+                      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                      <meta name="referrer" content="strict-origin-when-cross-origin">
+                      <style>
+                        html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
+                        iframe { position:absolute; width:100%; height:100%; border:0; }
+                      </style>
+                    </head>
+                    <body>
+                      <iframe
+                        src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+                        title="YouTube video player"
+                        referrerpolicy="strict-origin-when-cross-origin"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        allowfullscreen>
+                      </iframe>
+                    </body>
+                    </html>
+                """.trimIndent()
+                webView.loadDataWithBaseURL(
+                    "https://com.rhythmwave.app/",
+                    html,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
             }
         }
     )
