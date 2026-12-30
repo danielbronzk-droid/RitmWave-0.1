@@ -270,6 +270,7 @@ private class LocalVideoSurface(context: android.content.Context) : FrameLayout(
     }
 }
 
+@Composable
 private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
