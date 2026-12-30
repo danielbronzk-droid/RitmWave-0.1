@@ -1,0 +1,143 @@
+package com.rhythmwave.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.sin
+
+private val Background = Color(0xFF08080D)
+private val Purple = Color(0xFF9B6BFF)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { RhythmWaveScreen() }
+    }
+}
+
+@Composable
+private fun RhythmWaveScreen() {
+    var sensitivity by remember { mutableFloatStateOf(0.65f) }
+    var speed by remember { mutableFloatStateOf(0.55f) }
+    var playing by remember { mutableStateOf(true) }
+
+    MaterialTheme(colorScheme = darkColorScheme()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Background)
+                .padding(22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(24.dp))
+            Text("RHYTHM WAVE", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            Text("MUSIC VISUALIZER", color = Purple, fontSize = 11.sp, letterSpacing = 3.sp)
+            Spacer(Modifier.height(34.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(Color(0xFF15151E), RoundedCornerShape(18.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("RHYTHM WAVE", color = Color(0xFF77778A), fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Your music. Your rhythm.", color = Color.White, fontSize = 17.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Video player will be added next", color = Color(0xFF77778A), fontSize = 12.sp)
+                }
+            }
+
+            Spacer(Modifier.height(26.dp))
+            Text("LIVE WAVE", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+
+            Waveform(
+                modifier = Modifier.fillMaxWidth().height(116.dp),
+                speed = speed,
+                sensitivity = sensitivity,
+                playing = playing
+            )
+
+            Spacer(Modifier.height(18.dp))
+            Text("Bass sensitivity", color = Color.White, modifier = Modifier.align(Alignment.Start))
+            Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.1f..1.5f)
+            Text("Wave speed", color = Color.White, modifier = Modifier.align(Alignment.Start))
+            Slider(value = speed, onValueChange = { speed = it }, valueRange = 0.1f..1.5f)
+
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = { playing = !playing },
+                colors = ButtonDefaults.buttonColors(containerColor = Purple),
+                modifier = Modifier.fillMaxWidth().height(54.dp)
+            ) {
+                Text(if (playing) "PAUSE ANIMATION" else "RESUME ANIMATION", color = Color.White)
+            }
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun Waveform(
+    modifier: Modifier,
+    speed: Float,
+    sensitivity: Float,
+    playing: Boolean
+) {
+    val transition = rememberInfiniteTransition(label = "wave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2f * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = (4200 / speed.coerceAtLeast(0.1f)).toInt(),
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phase"
+    )
+
+    Canvas(modifier = modifier) {
+        val centerY = size.height / 2f
+        val path = Path()
+        val amplitude = size.height * 0.22f * sensitivity
+        val steps = size.width.toInt().coerceAtLeast(1)
+        for (i in 0..steps) {
+            val x = size.width * i / steps
+            val progress = i.toFloat() / steps
+            val envelope = 0.72f + 0.28f * sin(progress * 5f * PI.toFloat() + phase)
+            val pulse = if (playing) 1f else 0.12f
+            val y = centerY + sin(progress * 5.2f * 2f * PI.toFloat() + phase) * amplitude * envelope * pulse
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawLine(Color(0xFF45404F), Offset(0f, centerY), Offset(size.width, centerY), 1.dp.toPx())
+        drawPath(path, Purple, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+    }
+}
