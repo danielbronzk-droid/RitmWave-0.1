@@ -208,6 +208,9 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
                 settings.loadsImagesAutomatically = true
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.setSupportMultipleWindows(true)
+                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                 webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
                 val cookies = android.webkit.CookieManager.getInstance()
@@ -219,7 +222,7 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
         update = { webView ->
             if (webView.tag != videoId) {
                 webView.tag = videoId
-                val embedUrl = "https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+                val embedUrl = "https://www.youtube.com/embed/$videoId?rel=0&enablejsapi=1"
                 webView.loadUrl(embedUrl, mapOf("Referer" to "https://rhythmwave.app/"))
             }
         }
