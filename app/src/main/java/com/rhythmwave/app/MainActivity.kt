@@ -180,18 +180,18 @@ private fun LocalVideoPlayer(uri: Uri, modifier: Modifier = Modifier) {
                 val controller = MediaController(context)
                 controller.setAnchorView(this)
                 setMediaController(controller)
-                setVideoURI(uri)
                 setOnPreparedListener { player ->
                     player.isLooping = false
                     start()
                 }
+                setVideoURI(uri)
             }
         },
         update = { view ->
             if (view.tag != uri.toString()) {
                 view.tag = uri.toString()
-                view.setVideoURI(uri)
                 view.setOnPreparedListener { player -> player.isLooping = false; view.start() }
+                view.setVideoURI(uri)
             }
         }
     )
@@ -208,7 +208,6 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
                 settings.loadsImagesAutomatically = true
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                settings.userAgentString = WebView(context).settings.userAgentString
                 webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
                 val cookies = android.webkit.CookieManager.getInstance()
