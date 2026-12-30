@@ -145,10 +145,9 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 webChromeClient = android.webkit.WebChromeClient()
                 webViewClient = WebViewClient()
-                android.webkit.CookieManager.getInstance().apply {
-                    setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(this@apply, true)
-                }
+                val cookieManager = android.webkit.CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(this, true)
                 setBackgroundColor(android.graphics.Color.BLACK)
             }
         },
