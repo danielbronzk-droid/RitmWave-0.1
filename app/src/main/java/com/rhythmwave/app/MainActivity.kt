@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaPlayer
 import android.media.audiofx.Visualizer
+import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
 import android.net.Uri
@@ -203,6 +204,7 @@ private class LocalVideoSurface(context: android.content.Context) : FrameLayout(
         private set
     private var player: MediaPlayer? = null
     private var visualizer: Visualizer? = null
+    private var holderCallback: SurfaceHolder.Callback? = null
     private val videoSurface = SurfaceView(context)
 
     init { addView(videoSurface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
@@ -235,13 +237,30 @@ private class LocalVideoSurface(context: android.content.Context) : FrameLayout(
         media.setOnErrorListener { _, _, _ -> onLevel(0f); true }
         try {
             media.setDataSource(context, uri)
-            media.setSurface(videoSurface.holder.surface)
             media.isLooping = false
-            media.prepareAsync()
+            var prepared = false
+            val callback = object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    if (!prepared && player === media) {
+                        prepared = true
+                        try {
+                            media.setSurface(holder.surface)
+                            media.prepareAsync()
+                        } catch (_: Exception) { onLevel(0f) }
+                    }
+                }
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+            }
+            holderCallback = callback
+            videoSurface.holder.addCallback(callback)
+            if (videoSurface.holder.surface.isValid && !prepared) callback.surfaceCreated(videoSurface.holder)
         } catch (_: Exception) { onLevel(0f) }
     }
 
     fun release() {
+        holderCallback?.let { videoSurface.holder.removeCallback(it) }
+        holderCallback = null
         try { visualizer?.enabled = false } catch (_: Exception) { }
         try { visualizer?.release() } catch (_: Exception) { }
         visualizer = null
