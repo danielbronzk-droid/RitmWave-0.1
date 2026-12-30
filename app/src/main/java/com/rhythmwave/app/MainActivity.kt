@@ -1,11 +1,17 @@
 package com.rhythmwave.app
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -25,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -45,12 +52,29 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RhythmWaveScreen() {
+    val context = LocalContext.current
     var sensitivity by remember { mutableFloatStateOf(0.65f) }
     var speed by remember { mutableFloatStateOf(0.55f) }
     var playing by remember { mutableStateOf(true) }
     var youtubeUrl by remember { mutableStateOf("") }
     var videoId by remember { mutableStateOf<String?>(null) }
+    var localVideo by remember { mutableStateOf<Uri?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) { }
+            localVideo = uri
+            videoId = null
+            error = null
+        }
+    }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Column(
@@ -60,7 +84,20 @@ private fun RhythmWaveScreen() {
         ) {
             Text("RHYTHM WAVE", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             Text("MUSIC VISUALIZER", color = Purple, fontSize = 11.sp, letterSpacing = 3.sp)
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { videoPicker.launch(arrayOf("video/*")) },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple)
+                ) { Text("МОЁ ВИДЕО") }
+                OutlinedButton(
+                    onClick = { localVideo = null; videoId = null; error = null },
+                    modifier = Modifier.weight(1f)
+                ) { Text("YOUTUBE") }
+            }
+
             OutlinedTextField(
                 value = youtubeUrl,
                 onValueChange = { youtubeUrl = it; error = null },
@@ -73,36 +110,38 @@ private fun RhythmWaveScreen() {
                     focusedBorderColor = Purple, focusedLabelColor = Purple, cursorColor = Purple
                 )
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
             Button(
                 onClick = {
                     val id = extractYoutubeId(youtubeUrl)
-                    if (id == null) error = "Не удалось распознать ссылку. Проверь адрес видео."
-                    else { videoId = id; error = null }
+                    if (id == null) error = "Не удалось распознать ссылку."
+                    else { videoId = id; localVideo = null; error = null }
                 },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Purple)
-            ) { Text("ОТКРЫТЬ ВИДЕО") }
+            ) { Text("ОТКРЫТЬ YOUTUBE") }
             if (error != null) Text(error!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f)
                     .background(Color(0xFF15151E), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                if (videoId == null) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("YOUTUBE PLAYER", color = Color(0xFF77778A), fontSize = 13.sp)
+                when {
+                    localVideo != null -> LocalVideoPlayer(localVideo!!, Modifier.fillMaxSize())
+                    videoId != null -> YoutubePlayer(videoId!!, Modifier.fillMaxSize())
+                    else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("VIDEO PLAYER", color = Color(0xFF77778A), fontSize = 13.sp)
                         Spacer(Modifier.height(8.dp))
-                        Text("Вставь ссылку на видео выше", color = Color.White, fontSize = 14.sp)
+                        Text("Выбери видео или вставь ссылку", color = Color.White, fontSize = 14.sp)
                     }
-                } else YoutubePlayer(videoId = videoId!!, modifier = Modifier.fillMaxSize())
+                }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             Text("LIVE WAVE", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Waveform(Modifier.fillMaxWidth().height(82.dp), speed, sensitivity, playing)
+            Waveform(Modifier.fillMaxWidth().height(70.dp), speed, sensitivity, playing)
             Text("Bass sensitivity", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
             Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.1f..1.5f)
             Text("Wave speed", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
@@ -110,7 +149,7 @@ private fun RhythmWaveScreen() {
             Button(
                 onClick = { playing = !playing },
                 colors = ButtonDefaults.buttonColors(containerColor = Purple),
-                modifier = Modifier.fillMaxWidth().height(46.dp)
+                modifier = Modifier.fillMaxWidth().height(44.dp)
             ) { Text(if (playing) "PAUSE WAVE" else "RESUME WAVE", color = Color.White) }
         }
     }
@@ -133,6 +172,32 @@ private fun extractYoutubeId(raw: String): String? {
 }
 
 @Composable
+private fun LocalVideoPlayer(uri: Uri, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            VideoView(context).apply {
+                val controller = MediaController(context)
+                controller.setAnchorView(this)
+                setMediaController(controller)
+                setVideoURI(uri)
+                setOnPreparedListener { player ->
+                    player.isLooping = false
+                    start()
+                }
+            }
+        },
+        update = { view ->
+            if (view.tag != uri.toString()) {
+                view.tag = uri.toString()
+                view.setVideoURI(uri)
+                view.setOnPreparedListener { player -> player.isLooping = false; view.start() }
+            }
+        }
+    )
+}
+
+@Composable
 private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
@@ -143,46 +208,20 @@ private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
                 settings.loadsImagesAutomatically = true
                 settings.mediaPlaybackRequiresUserGesture = true
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                webChromeClient = android.webkit.WebChromeClient()
+                settings.userAgentString = WebView(context).settings.userAgentString
+                webChromeClient = WebChromeClient()
                 webViewClient = WebViewClient()
-                val cookieManager = android.webkit.CookieManager.getInstance()
-                cookieManager.setAcceptCookie(true)
-                cookieManager.setAcceptThirdPartyCookies(this, true)
+                val cookies = android.webkit.CookieManager.getInstance()
+                cookies.setAcceptCookie(true)
+                cookies.setAcceptThirdPartyCookies(this, true)
                 setBackgroundColor(android.graphics.Color.BLACK)
             }
         },
         update = { webView ->
             if (webView.tag != videoId) {
                 webView.tag = videoId
-                val html = """
-                    <!DOCTYPE html>
-                    <html>
-                    <head>
-                      <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                      <meta name="referrer" content="strict-origin-when-cross-origin">
-                      <style>
-                        html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
-                        iframe { position:absolute; width:100%; height:100%; border:0; }
-                      </style>
-                    </head>
-                    <body>
-                      <iframe
-                        src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
-                        title="YouTube video player"
-                        referrerpolicy="strict-origin-when-cross-origin"
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                        allowfullscreen>
-                      </iframe>
-                    </body>
-                    </html>
-                """.trimIndent()
-                webView.loadDataWithBaseURL(
-                    "https://com.rhythmwave.app/",
-                    html,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+                val embedUrl = "https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+                webView.loadUrl(embedUrl, mapOf("Referer" to "https://rhythmwave.app/"))
             }
         }
     )
