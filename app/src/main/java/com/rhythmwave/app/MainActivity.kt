@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.nio.ByteOrder
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -278,6 +279,7 @@ private suspend fun analyzeAudio(context: Context, uri: Uri): FloatArray = withC
             if (outputIndex >= 0) {
                 val output = decoder.getOutputBuffer(outputIndex)
                 if (output != null && info.size > 0) {
+                    output.order(ByteOrder.LITTLE_ENDIAN)
                     output.position(info.offset)
                     output.limit(info.offset + info.size)
                     val encoding = if (decoder.outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
