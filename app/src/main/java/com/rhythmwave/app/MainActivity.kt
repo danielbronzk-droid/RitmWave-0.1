@@ -1,24 +1,21 @@
 package com.rhythmwave.app
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.Context
+import android.net.Uri
+import android.media.MediaExtractor
+import android.media.MediaCodec
+import android.media.MediaFormat
 import android.media.MediaPlayer
-import android.media.audiofx.Visualizer
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.widget.FrameLayout
-import android.net.Uri
-import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -29,18 +26,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import kotlin.math.PI
-import kotlin.math.pow
-import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.sqrt
 
 private val Background = Color(0xFF08080D)
 private val Purple = Color(0xFF9B6BFF)
@@ -54,136 +52,151 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RhythmWaveScreen() {
-    val context = LocalContext.current
-    var sensitivity by remember { mutableFloatStateOf(0.65f) }
-    var playing by remember { mutableStateOf(true) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var sensitivity by remember { mutableFloatStateOf(1f) }
     var localVideo by remember { mutableStateOf<Uri?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var audioLevel by remember { mutableFloatStateOf(0f) }
-    var hasAudioPermission by remember { mutableStateOf(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) }
+    var waveSamples by remember { mutableStateOf<FloatArray>(floatArrayOf()) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var analyzing by remember { mutableStateOf(false) }
+    var analysisMessage by remember { mutableStateOf("Выбери локальное видео") }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
-                context.contentResolver.takePersistableUriPermission(
-                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: Exception) { }
             localVideo = uri
-            audioLevel = 0f
-            error = null
+            waveSamples = floatArrayOf()
+            positionMs = 0L
+            durationMs = 0L
+            analyzing = true
+            analysisMessage = "Анализирую аудиодорожку…"
         }
     }
 
-    val audioPermission = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasAudioPermission = granted
-        videoPicker.launch(arrayOf("video/*"))
+    LaunchedEffect(localVideo) {
+        val uri = localVideo ?: return@LaunchedEffect
+        analyzing = true
+        analysisMessage = "Анализирую аудиодорожку…"
+        val result = withContext(Dispatchers.IO) {
+            try { analyzeAudio(context, uri) } catch (_: Exception) { floatArrayOf() }
+        }
+        waveSamples = result
+        analyzing = false
+        analysisMessage = if (result.isEmpty()) "Аудиодорожка не найдена или не поддерживается" else "Аудио проанализировано · " + result.size + " участков"
     }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Column(
-            modifier = Modifier.fillMaxSize().background(Background)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxSize().background(Background).padding(horizontal = 18.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("RHYTHM WAVE", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            Text("MUSIC VISUALIZER", color = Purple, fontSize = 11.sp, letterSpacing = 3.sp)
-            Spacer(Modifier.height(10.dp))
-
+            Text("AUDIO VISUALIZER", color = Purple, fontSize = 11.sp, letterSpacing = 3.sp)
+            Spacer(Modifier.height(12.dp))
             Button(
-                onClick = {
-                    if (hasAudioPermission) videoPicker.launch(arrayOf("video/*"))
-                    else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                },
+                onClick = { picker.launch(arrayOf("video/*")) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Purple)
             ) { Text(if (localVideo == null) "ВЫБРАТЬ ЛОКАЛЬНОЕ ВИДЕО" else "ВЫБРАТЬ ДРУГОЕ ВИДЕО") }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Box(
-                modifier = Modifier.fillMaxWidth().weight(1f)
-                    .background(Color(0xFF15151E), RoundedCornerShape(16.dp)),
+                modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xFF15151E), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                when {
-                    localVideo != null -> LocalVideoPlayer(localVideo!!, Modifier.fillMaxSize(), hasAudioPermission) { audioLevel = it }
-                    else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("VIDEO PLAYER", color = Color(0xFF77778A), fontSize = 13.sp)
-                        Spacer(Modifier.height(8.dp))
-                        Text("Выбери видео или вставь ссылку", color = Color.White, fontSize = 14.sp)
-                    }
+                if (localVideo != null) {
+                    LocalVideoPlayer(
+                        uri = localVideo!!,
+                        modifier = Modifier.fillMaxSize(),
+                        onPosition = { positionMs = it },
+                        onDuration = { durationMs = it }
+                    )
+                } else {
+                    Text("Здесь будет видео", color = Color(0xFF888899))
                 }
             }
 
+            Spacer(Modifier.height(12.dp))
+            Text("AUDIO WAVEFORM", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Waveform(
+                modifier = Modifier.fillMaxWidth().height(116.dp),
+                samples = waveSamples,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                sensitivity = sensitivity
+            )
+            Text(
+                analysisMessage,
+                color = if (analyzing) Color(0xFFFFC66D) else Color(0xFF9994A5),
+                fontSize = 11.sp
+            )
             Spacer(Modifier.height(8.dp))
-            Text("LIVE WAVE", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Waveform(Modifier.fillMaxWidth().height(86.dp), sensitivity, playing, audioLevel)
-            Text("AUDIO SENSITIVITY", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
-            Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.3f..2.5f)
-            Button(
-                onClick = { playing = !playing },
-                colors = ButtonDefaults.buttonColors(containerColor = Purple),
-                modifier = Modifier.fillMaxWidth().height(44.dp)
-            ) { Text(if (playing) "PAUSE WAVE" else "RESUME WAVE", color = Color.White) }
+            Text("ЧУВСТВИТЕЛЬНОСТЬ", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
+            Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.4f..2.2f)
         }
     }
 }
 
 @Composable
-private fun LocalVideoPlayer(uri: Uri, modifier: Modifier = Modifier, captureAudio: Boolean, onAudioLevel: (Float) -> Unit) {
-    val latestCallback by rememberUpdatedState(onAudioLevel)
+private fun LocalVideoPlayer(
+    uri: Uri,
+    modifier: Modifier = Modifier,
+    onPosition: (Long) -> Unit,
+    onDuration: (Long) -> Unit
+) {
+    val latestPosition by rememberUpdatedState(onPosition)
+    val latestDuration by rememberUpdatedState(onDuration)
     AndroidView(
         modifier = modifier,
-        factory = { context -> LocalVideoSurface(context).apply { load(uri, captureAudio) { latestCallback(it) } } },
-        update = { view -> if (view.currentUri != uri) view.load(uri, captureAudio) { latestCallback(it) } },
+        factory = { context ->
+            LocalVideoSurface(context).apply {
+                load(uri, { latestPosition(it) }, { latestDuration(it) })
+            }
+        },
+        update = { view ->
+            if (view.currentUri != uri) view.load(uri, { latestPosition(it) }, { latestDuration(it) })
+        },
         onRelease = { it.release() }
     )
 }
 
-private class LocalVideoSurface(context: android.content.Context) : FrameLayout(context) {
+private class LocalVideoSurface(context: Context) : FrameLayout(context) {
     var currentUri: Uri? = null
         private set
     private var player: MediaPlayer? = null
-    private var visualizer: Visualizer? = null
     private var holderCallback: SurfaceHolder.Callback? = null
-    private val videoSurface = SurfaceView(context)
+    private val surface = SurfaceView(context)
+    private val handler = Handler(Looper.getMainLooper())
+    private var positionCallback: ((Long) -> Unit)? = null
+    private val ticker = object : Runnable {
+        override fun run() {
+            val mp = player
+            if (mp != null) {
+                try { positionCallback?.invoke(mp.currentPosition.toLong()) } catch (_: Exception) { }
+                if (mp.isPlaying) handler.postDelayed(this, 33L)
+            }
+        }
+    }
 
-    init { addView(videoSurface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
+    init { addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
 
-    fun load(uri: Uri, captureAudio: Boolean, onLevel: (Float) -> Unit) {
+    fun load(uri: Uri, onPosition: (Long) -> Unit, onDuration: (Long) -> Unit) {
         release()
         currentUri = uri
+        positionCallback = onPosition
         val media = MediaPlayer()
         player = media
-        media.setOnPreparedListener { mp ->
-            if (captureAudio) {
-                try {
-                    val effect = Visualizer(mp.audioSessionId)
-                    effect.captureSize = Visualizer.getCaptureSizeRange()[1]
-                    effect.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                        override fun onWaveFormDataCapture(v: Visualizer, data: ByteArray, samplingRate: Int) {
-                            var sum = 0.0
-                            for (sample in data) { val n = (sample.toInt() and 0xFF) - 128; sum += n * n }
-                            val rms = kotlin.math.sqrt(sum / data.size.coerceAtLeast(1)).toFloat()
-                            val activity = ((rms - 4.5f) / 42f).coerceIn(0f, 1f)
-                            onLevel(activity)
-                        }
-                        override fun onFftDataCapture(v: Visualizer, data: ByteArray, samplingRate: Int) = Unit
-                    }, Visualizer.getMaxCaptureRate() / 2, true, false)
-                    effect.enabled = true
-                    visualizer = effect
-                } catch (_: Exception) { onLevel(0f) }
-            } else onLevel(0f)
-            mp.start()
-        }
-        media.setOnErrorListener { _, _, _ -> onLevel(0f); true }
         try {
             media.setDataSource(context, uri)
-            media.isLooping = false
+            media.setOnPreparedListener { mp ->
+                onDuration(mp.duration.toLong())
+                mp.start()
+                handler.post(ticker)
+            }
+            media.setOnCompletionListener { onPosition(media.duration.toLong()) }
+            media.setOnErrorListener { _, _, _ -> true }
             var prepared = false
             val callback = object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
@@ -192,75 +205,159 @@ private class LocalVideoSurface(context: android.content.Context) : FrameLayout(
                         try {
                             media.setSurface(holder.surface)
                             media.prepareAsync()
-                        } catch (_: Exception) { onLevel(0f) }
+                        } catch (_: Exception) { }
                     }
                 }
                 override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
                 override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
             }
             holderCallback = callback
-            videoSurface.holder.addCallback(callback)
-            if (videoSurface.holder.surface.isValid && !prepared) callback.surfaceCreated(videoSurface.holder)
-        } catch (_: Exception) { onLevel(0f) }
+            surface.holder.addCallback(callback)
+            if (surface.holder.surface.isValid && !prepared) callback.surfaceCreated(surface.holder)
+        } catch (_: Exception) { }
     }
 
     fun release() {
-        holderCallback?.let { videoSurface.holder.removeCallback(it) }
+        handler.removeCallbacks(ticker)
+        holderCallback?.let { surface.holder.removeCallback(it) }
         holderCallback = null
-        try { visualizer?.enabled = false } catch (_: Exception) { }
-        try { visualizer?.release() } catch (_: Exception) { }
-        visualizer = null
         try { player?.stop() } catch (_: Exception) { }
         try { player?.release() } catch (_: Exception) { }
         player = null
     }
 }
 
+private suspend fun analyzeAudio(context: Context, uri: Uri): FloatArray = withContext(Dispatchers.IO) {
+    val extractor = MediaExtractor()
+    var decoder: MediaCodec? = null
+    val levels = ArrayList<Float>()
+    try {
+        extractor.setDataSource(context, uri, null)
+        var audioTrack = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val candidate = extractor.getTrackFormat(i)
+            val mime = candidate.getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) { audioTrack = i; format = candidate; break }
+        }
+        if (audioTrack < 0 || format == null) return@withContext floatArrayOf()
+        extractor.selectTrack(audioTrack)
+        val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext floatArrayOf()
+        decoder = MediaCodec.createDecoderByType(mime)
+        decoder.configure(format, null, null, 0)
+        decoder.start()
+
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+        var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+        var squareSum = 0.0
+        var sampleCount = 0
+        val samplesPerWindow = max(1, sampleRate * channels / 20)
+        var maxLevel = 0f
+
+        while (!outputDone) {
+            if (!inputDone) {
+                val inputIndex = decoder.dequeueInputBuffer(10000)
+                if (inputIndex >= 0) {
+                    val input = decoder.getInputBuffer(inputIndex)!!
+                    input.clear()
+                    val size = extractor.readSampleData(input, 0)
+                    if (size < 0) {
+                        decoder.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        decoder.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                        extractor.advance()
+                    }
+                }
+            }
+
+            val outputIndex = decoder.dequeueOutputBuffer(info, 10000)
+            if (outputIndex >= 0) {
+                val output = decoder.getOutputBuffer(outputIndex)
+                if (output != null && info.size > 0) {
+                    output.position(info.offset)
+                    output.limit(info.offset + info.size)
+                    val encoding = if (decoder.outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                        decoder.outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else android.media.AudioFormat.ENCODING_PCM_16BIT
+                    if (encoding == android.media.AudioFormat.ENCODING_PCM_FLOAT) {
+                        while (output.remaining() >= 4) {
+                            val value = output.float.toDouble()
+                            squareSum += value * value
+                            sampleCount++
+                            if (sampleCount >= samplesPerWindow) {
+                                val rms = sqrt(squareSum / sampleCount).toFloat()
+                                levels.add(rms); maxLevel = max(maxLevel, rms)
+                                squareSum = 0.0; sampleCount = 0
+                            }
+                        }
+                    } else {
+                        while (output.remaining() >= 2) {
+                            val value = output.short.toDouble() / 32768.0
+                            squareSum += value * value
+                            sampleCount++
+                            if (sampleCount >= samplesPerWindow) {
+                                val rms = sqrt(squareSum / sampleCount).toFloat()
+                                levels.add(rms); maxLevel = max(maxLevel, rms)
+                                squareSum = 0.0; sampleCount = 0
+                            }
+                        }
+                    }
+                }
+                outputDone = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                decoder.releaseOutputBuffer(outputIndex, false)
+            } else if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val outFormat = decoder.outputFormat
+                if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            }
+        }
+        if (sampleCount > 0) {
+            val rms = sqrt(squareSum / sampleCount).toFloat()
+            levels.add(rms); maxLevel = max(maxLevel, rms)
+        }
+        if (levels.isEmpty() || maxLevel <= 0.00001f) return@withContext FloatArray(levels.size)
+        levels.map { (it / maxLevel.coerceAtLeast(0.0001f)).coerceIn(0f, 1f) }.toFloatArray()
+    } finally {
+        try { decoder?.stop() } catch (_: Exception) { }
+        try { decoder?.release() } catch (_: Exception) { }
+        extractor.release()
+    }
+}
+
 @Composable
-private fun Waveform(modifier: Modifier, sensitivity: Float, playing: Boolean, audioLevel: Float) {
-    val transition = rememberInfiniteTransition(label = "traveling-pulses")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "phase"
-    )
-    val smoothLevel by animateFloatAsState(
-        targetValue = audioLevel.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 90),
-        label = "audio-level"
-    )
+private fun Waveform(
+    modifier: Modifier,
+    samples: FloatArray,
+    positionMs: Long,
+    durationMs: Long,
+    sensitivity: Float
+) {
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    val smoothedProgress by animateFloatAsState(progress, tween(35), label = "video-progress")
 
     Canvas(modifier = modifier) {
-        val baseline = size.height - 5.dp.toPx()
-        val maxRise = size.height - 12.dp.toPx()
-        val level = if (playing) smoothLevel else 0f
-        val peakHeight = maxRise * level * sensitivity.coerceIn(0.3f, 2.5f) / 1.8f
-        val path = Path()
-        val steps = (size.width * 2.5f).toInt().coerceAtLeast(2)
-        val pulseCount = 4.0f
+        val centerY = size.height * 0.5f
+        val maxRise = centerY - 7.dp.toPx()
+        drawLine(Color(0xFF57515F), Offset(0f, centerY), Offset(size.width, centerY), 1.5.dp.toPx())
+        if (samples.isEmpty() || durationMs <= 0L) return@Canvas
 
-        for (i in 0..steps) {
-            val x = size.width * i / steps
-            val progress = i.toFloat() / steps
-            // Positive rounded lobes travel left-to-right; the full pattern is visible ahead.
-            val moving = (0.5f + 0.5f * sin(progress * pulseCount * 2f * PI.toFloat() - phase))
-                .coerceIn(0f, 1f)
-            val roundedPulse = moving.pow(2.4f)
-            val y = baseline - peakHeight * roundedPulse
+        val currentMs = smoothedProgress * durationMs
+        val visibleMs = 8000f
+        val path = Path()
+        val points = size.width.toInt().coerceAtLeast(2)
+        for (i in 0..points) {
+            val x = size.width * i / points
+            // Current audio is at the right edge; upcoming audio is shown to its left.
+            val timeMs = currentMs + (1f - i.toFloat() / points) * visibleMs
+            val sampleIndex = (timeMs / 50f).toInt()
+            val raw = if (sampleIndex in samples.indices) samples[sampleIndex] else 0f
+            val y = centerY - maxRise * (raw * sensitivity.coerceIn(0.4f, 2.2f)).coerceIn(0f, 1f)
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-
-        drawLine(
-            Color(0xFF45404F),
-            androidx.compose.ui.geometry.Offset(0f, baseline),
-            androidx.compose.ui.geometry.Offset(size.width, baseline),
-            1.dp.toPx()
-        )
         drawPath(path, Purple.copy(alpha = 0.22f), style = Stroke(width = 10.dp.toPx(), cap = StrokeCap.Round))
-        drawPath(path, Purple, style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(path, Purple, style = Stroke(width = 2.7.dp.toPx(), cap = StrokeCap.Round))
     }
 }
