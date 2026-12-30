@@ -134,7 +134,7 @@ private fun RhythmWaveScreen() {
                 fontSize = 11.sp
             )
             Spacer(Modifier.height(8.dp))
-            Text("ЧУВСТВИТЕЛЬНОСТЬ", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
+            Text("ЧУВСТВИТЕЛЬНОСТЬ · СЛИЯНИЕ ПИКОВ", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
             Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.4f..2.2f)
         }
     }
@@ -338,8 +338,7 @@ private fun Waveform(
     durationMs: Long,
     sensitivity: Float
 ) {
-    // The playhead stays fixed in the middle. Past travels out to the left;
-    // already-analyzed upcoming audio is visible to the right.
+    // The playhead stays fixed in the middle. Past travels left; analyzed future stays right.
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     val smoothedProgress by animateFloatAsState(progress, tween(35), label = "video-progress")
 
@@ -359,29 +358,46 @@ private fun Waveform(
         if (samples.isEmpty() || durationMs <= 0L) return@Canvas
 
         val currentMs = smoothedProgress * durationMs
-        val path = Path()
         val points = size.width.toInt().coerceAtLeast(2)
-        val values = FloatArray(points + 1)
         val ys = FloatArray(points + 1)
 
+        // Lower sensitivity widens neighboring peaks into one connected shape.
+        // A max-envelope merge keeps the original peak height instead of acting as gain.
+        val mergeRadius = (((2.2f - sensitivity.coerceIn(0.4f, 2.2f)) / 1.8f) * 12f).toInt()
         for (i in 0..points) {
             val x = size.width * i / points
-            // The center is the current playback time. Right side is upcoming audio.
             val timeMs = currentMs + (x / size.width - 0.5f) * visibleMs
             val sampleIndex = (timeMs / 50f).toInt()
-            val raw = if (sampleIndex in samples.indices) samples[sampleIndex] else 0f
-            values[i] = (raw * sensitivity.coerceIn(0.4f, 2.2f)).coerceIn(0f, 1f)
-            ys[i] = baseline - maxRise * values[i]
+            var mergedLevel = 0f
+            if (sampleIndex in samples.indices) {
+                val from = (sampleIndex - mergeRadius).coerceAtLeast(0)
+                val to = (sampleIndex + mergeRadius).coerceAtMost(samples.lastIndex)
+                for (j in from..to) mergedLevel = max(mergedLevel, samples[j])
+            }
+            ys[i] = baseline - maxRise * mergedLevel.coerceIn(0f, 1f)
         }
 
-        // Smooth the sampled envelope into continuous rounded waveform peaks.
+        // Cubic interpolation softens corners while preserving the positive-only waveform.
+        val path = Path()
         path.moveTo(0f, baseline)
-        for (i in 0 until points) {
-            val x0 = size.width * i / points
-            val x1 = size.width * (i + 1) / points
-            val midX = (x0 + x1) * 0.5f
-            val midY = (ys[i] + ys[i + 1]) * 0.5f
-            path.quadraticTo(x0, ys[i], midX, midY)
+        if (points >= 2) {
+            path.lineTo(0f, ys[0])
+            for (i in 0 until points) {
+                val x0 = size.width * i / points
+                val x1 = size.width * (i + 1) / points
+                val span = x1 - x0
+                val y0 = ys[i]
+                val y1 = ys[i + 1]
+                val prev = ys[(i - 1).coerceAtLeast(0)]
+                val next = ys[(i + 2).coerceAtMost(points)]
+                val c1y = y0 + (y1 - prev) / 6f
+                val c2y = y1 - (next - y0) / 6f
+                path.cubicTo(
+                    x0 + span / 3f, c1y,
+                    x0 + span * 2f / 3f, c2y,
+                    x1, y1
+                )
+            }
         }
         path.lineTo(size.width, baseline)
 
@@ -396,7 +412,6 @@ private fun Waveform(
             style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
         )
 
-        // Fixed center playhead marker, vertically following the audio at this instant.
         val centerIndex = (points / 2).coerceIn(0, ys.lastIndex)
         val markerY = ys[centerIndex]
         drawCircle(
