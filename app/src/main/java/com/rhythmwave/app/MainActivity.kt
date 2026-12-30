@@ -359,45 +359,78 @@ private fun Waveform(
 
         val currentMs = smoothedProgress * durationMs
         val points = size.width.toInt().coerceAtLeast(2)
-        val ys = FloatArray(points + 1)
+        val levels = FloatArray(points + 1)
+        val mergeRadius = (((2.2f - sensitivity.coerceIn(0.4f, 2.2f)) / 1.8f) * 10f).toInt()
 
-        // Lower sensitivity widens neighboring peaks into one connected shape.
-        // A max-envelope merge keeps the original peak height instead of acting as gain.
-        val mergeRadius = (((2.2f - sensitivity.coerceIn(0.4f, 2.2f)) / 1.8f) * 12f).toInt()
+        // Gaussian blending: low sensitivity joins neighboring beats smoothly,
+        // while high sensitivity keeps their individual shapes. No gain is applied.
         for (i in 0..points) {
             val x = size.width * i / points
             val timeMs = currentMs + (x / size.width - 0.5f) * visibleMs
-            val sampleIndex = (timeMs / 50f).toInt()
-            var mergedLevel = 0f
-            if (sampleIndex in samples.indices) {
-                val from = (sampleIndex - mergeRadius).coerceAtLeast(0)
-                val to = (sampleIndex + mergeRadius).coerceAtMost(samples.lastIndex)
-                for (j in from..to) mergedLevel = max(mergedLevel, samples[j])
+            val samplePosition = timeMs / 50f
+            if (samplePosition < 0f || samplePosition > samples.lastIndex.toFloat()) {
+                levels[i] = 0f
+                continue
             }
-            ys[i] = baseline - maxRise * mergedLevel.coerceIn(0f, 1f)
+            val baseIndex = samplePosition.toInt()
+            val fraction = samplePosition - baseIndex
+            var total = 0f
+            var weightTotal = 0f
+            val sigma = (mergeRadius / 2.2f).coerceAtLeast(0.65f)
+            for (offset in -mergeRadius..mergeRadius) {
+                val index = (baseIndex + offset).coerceIn(0, samples.lastIndex)
+                val distance = offset.toFloat() - fraction
+                val weight = kotlin.math.exp(-(distance * distance) / (2f * sigma * sigma))
+                total += samples[index] * weight
+                weightTotal += weight
+            }
+            levels[i] = if (weightTotal > 0f) (total / weightTotal).coerceIn(0f, 1f) else 0f
         }
 
-        // Cubic interpolation softens corners while preserving the positive-only waveform.
+        // If a maximum-level plateau lasts a while, add a small deterministic dip.
+        // Dip locations are stable while scrolling and are at least 3 seconds apart.
+        val dipIntervalMs = 3000L
+        val dipWidthMs = 180L
+        val dipDepth = 0.24f
+        for (i in 0..points) {
+            val x = size.width * i / points
+            val timeMs = (currentMs + (x / size.width - 0.5f) * visibleMs).toLong()
+            if (timeMs < 0L || timeMs >= durationMs) continue
+            val sampleIndex = (timeMs / 50L).toInt().coerceIn(0, samples.lastIndex)
+            val isLongMaximum = samples[sampleIndex] >= 0.94f &&
+                (sampleIndex > 0 && samples[sampleIndex - 1] >= 0.94f) &&
+                (sampleIndex < samples.lastIndex && samples[sampleIndex + 1] >= 0.94f)
+            if (isLongMaximum) {
+                val bucket = timeMs / dipIntervalMs
+                val phase = ((bucket * 1103515245L + 12345L) ushr 16) % 2200L
+                val dipCenter = bucket * dipIntervalMs + 400L + phase
+                val distance = kotlin.math.abs(timeMs - dipCenter).toFloat()
+                if (distance < dipWidthMs / 2f) {
+                    val fade = 1f - distance / (dipWidthMs / 2f)
+                    levels[i] = (levels[i] * (1f - dipDepth * fade)).coerceIn(0f, 1f)
+                }
+            }
+        }
+
+        // Catmull-Rom style cubic segments create rounded, continuous peaks.
         val path = Path()
         path.moveTo(0f, baseline)
-        if (points >= 2) {
-            path.lineTo(0f, ys[0])
-            for (i in 0 until points) {
-                val x0 = size.width * i / points
-                val x1 = size.width * (i + 1) / points
-                val span = x1 - x0
-                val y0 = ys[i]
-                val y1 = ys[i + 1]
-                val prev = ys[(i - 1).coerceAtLeast(0)]
-                val next = ys[(i + 2).coerceAtMost(points)]
-                val c1y = y0 + (y1 - prev) / 6f
-                val c2y = y1 - (next - y0) / 6f
-                path.cubicTo(
-                    x0 + span / 3f, c1y,
-                    x0 + span * 2f / 3f, c2y,
-                    x1, y1
-                )
-            }
+        path.lineTo(0f, baseline - levels[0] * maxRise)
+        for (i in 0 until points) {
+            val x0 = size.width * i / points
+            val x1 = size.width * (i + 1) / points
+            val span = x1 - x0
+            val y0 = baseline - levels[i] * maxRise
+            val y1 = baseline - levels[i + 1] * maxRise
+            val prev = baseline - levels[(i - 1).coerceAtLeast(0)] * maxRise
+            val next = baseline - levels[(i + 2).coerceAtMost(points)] * maxRise
+            val c1y = y0 + (y1 - prev) / 6f
+            val c2y = y1 - (next - y0) / 6f
+            path.cubicTo(
+                x0 + span / 3f, c1y,
+                x0 + span * 2f / 3f, c2y,
+                x1, y1
+            )
         }
         path.lineTo(size.width, baseline)
 
@@ -412,8 +445,8 @@ private fun Waveform(
             style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
         )
 
-        val centerIndex = (points / 2).coerceIn(0, ys.lastIndex)
-        val markerY = ys[centerIndex]
+        val centerIndex = (points / 2).coerceIn(0, levels.lastIndex)
+        val markerY = baseline - levels[centerIndex] * maxRise
         drawCircle(
             color = Color.White.copy(alpha = 0.92f),
             radius = 5.2.dp.toPx(),
