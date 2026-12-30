@@ -1,6 +1,9 @@
 package com.rhythmwave.app
 
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.LinearEasing
@@ -13,18 +16,20 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -43,105 +48,151 @@ private fun RhythmWaveScreen() {
     var sensitivity by remember { mutableFloatStateOf(0.65f) }
     var speed by remember { mutableFloatStateOf(0.55f) }
     var playing by remember { mutableStateOf(true) }
+    var youtubeUrl by remember { mutableStateOf("") }
+    var videoId by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Background)
-                .padding(22.dp),
+            modifier = Modifier.fillMaxSize().background(Background)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.height(24.dp))
             Text("RHYTHM WAVE", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             Text("MUSIC VISUALIZER", color = Purple, fontSize = 11.sp, letterSpacing = 3.sp)
-            Spacer(Modifier.height(34.dp))
+            Spacer(Modifier.height(14.dp))
+            OutlinedTextField(
+                value = youtubeUrl,
+                onValueChange = { youtubeUrl = it; error = null },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Ссылка на YouTube") },
+                placeholder = { Text("https://youtu.be/...") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = Purple, focusedLabelColor = Purple, cursorColor = Purple
+                )
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    val id = extractYoutubeId(youtubeUrl)
+                    if (id == null) error = "Не удалось распознать ссылку. Проверь адрес видео."
+                    else { videoId = id; error = null }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(containerColor = Purple)
+            ) { Text("ОТКРЫТЬ ВИДЕО") }
+            if (error != null) Text(error!!, color = Color(0xFFFF8A80), fontSize = 12.sp)
 
+            Spacer(Modifier.height(10.dp))
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(Color(0xFF15151E), RoundedCornerShape(18.dp)),
+                modifier = Modifier.fillMaxWidth().weight(1f)
+                    .background(Color(0xFF15151E), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("RHYTHM WAVE", color = Color(0xFF77778A), fontSize = 13.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Your music. Your rhythm.", color = Color.White, fontSize = 17.sp)
-                    Spacer(Modifier.height(8.dp))
-                    Text("Video player will be added next", color = Color(0xFF77778A), fontSize = 12.sp)
-                }
+                if (videoId == null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("YOUTUBE PLAYER", color = Color(0xFF77778A), fontSize = 13.sp)
+                        Spacer(Modifier.height(8.dp))
+                        Text("Вставь ссылку на видео выше", color = Color.White, fontSize = 14.sp)
+                    }
+                } else YoutubePlayer(videoId = videoId!!, modifier = Modifier.fillMaxSize())
             }
 
-            Spacer(Modifier.height(26.dp))
-            Text("LIVE WAVE", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-
-            Waveform(
-                modifier = Modifier.fillMaxWidth().height(116.dp),
-                speed = speed,
-                sensitivity = sensitivity,
-                playing = playing
-            )
-
-            Spacer(Modifier.height(18.dp))
-            Text("Bass sensitivity", color = Color.White, modifier = Modifier.align(Alignment.Start))
-            Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.1f..1.5f)
-            Text("Wave speed", color = Color.White, modifier = Modifier.align(Alignment.Start))
-            Slider(value = speed, onValueChange = { speed = it }, valueRange = 0.1f..1.5f)
-
             Spacer(Modifier.height(12.dp))
+            Text("LIVE WAVE", color = Color.White, fontWeight = FontWeight.SemiBold)
+            Waveform(Modifier.fillMaxWidth().height(82.dp), speed, sensitivity, playing)
+            Text("Bass sensitivity", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
+            Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.1f..1.5f)
+            Text("Wave speed", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
+            Slider(value = speed, onValueChange = { speed = it }, valueRange = 0.1f..1.5f)
             Button(
                 onClick = { playing = !playing },
                 colors = ButtonDefaults.buttonColors(containerColor = Purple),
-                modifier = Modifier.fillMaxWidth().height(54.dp)
-            ) {
-                Text(if (playing) "PAUSE ANIMATION" else "RESUME ANIMATION", color = Color.White)
-            }
-            Spacer(Modifier.height(18.dp))
+                modifier = Modifier.fillMaxWidth().height(46.dp)
+            ) { Text(if (playing) "PAUSE WAVE" else "RESUME WAVE", color = Color.White) }
         }
     }
 }
 
+private fun extractYoutubeId(raw: String): String? {
+    return try {
+        val uri = Uri.parse(raw.trim())
+        val host = uri.host?.lowercase() ?: return null
+        if (host != "youtu.be" && !host.endsWith(".youtube.com") && host != "youtube.com") return null
+        val id = when {
+            host == "youtu.be" -> uri.pathSegments.firstOrNull()
+            else -> uri.getQueryParameter("v") ?: run {
+                val parts = uri.pathSegments
+                if (parts.size >= 2 && parts[0] in listOf("embed", "shorts", "live")) parts[1] else null
+            }
+        }
+        id?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }
+    } catch (_: Exception) { null }
+}
+
 @Composable
-private fun Waveform(
-    modifier: Modifier,
-    speed: Float,
-    sensitivity: Float,
-    playing: Boolean
-) {
+private fun YoutubePlayer(videoId: String, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = true
+                webViewClient = WebViewClient()
+                setBackgroundColor(android.graphics.Color.BLACK)
+            }
+        },
+        update = { webView ->
+            if (webView.tag != videoId) {
+                webView.tag = videoId
+                val html = """
+                    <!DOCTYPE html><html><head>
+                    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+                    <style>
+                    html,body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
+                    iframe { position:absolute; width:100%; height:100%; border:0; }
+                    </style></head><body>
+                    <iframe src="https://www.youtube.com/embed/$videoId?playsinline=1&rel=0"
+                    title="YouTube video player"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowfullscreen></iframe>
+                    </body></html>
+                """.trimIndent()
+                webView.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "UTF-8", null)
+            }
+        }
+    )
+}
+
+@Composable
+private fun Waveform(modifier: Modifier, speed: Float, sensitivity: Float, playing: Boolean) {
     val transition = rememberInfiniteTransition(label = "wave")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = (4200 / speed.coerceAtLeast(0.1f)).toInt(),
-                easing = LinearEasing
-            ),
+            animation = tween((4200 / speed.coerceAtLeast(0.1f)).toInt(), easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "phase"
     )
-
     Canvas(modifier = modifier) {
         val centerY = size.height / 2f
         val path = Path()
         val amplitude = size.height * 0.25f * sensitivity
         val pulse = if (playing) 1f else 0.12f
-        // Dense sampling plus a clean sine curve keeps the line continuous and silky.
         val steps = (size.width * 3f).toInt().coerceAtLeast(2)
         for (i in 0..steps) {
             val x = size.width * i / steps
             val progress = i.toFloat() / steps
             val angle = progress * 5.0f * 2f * PI.toFloat() + phase
-            val fundamental = sin(angle)
-            val softHarmonic = 0.08f * sin(angle * 2f + 0.35f)
-            val y = centerY + (fundamental + softHarmonic) * amplitude * pulse
+            val y = centerY + (sin(angle) + 0.08f * sin(angle * 2f + 0.35f)) * amplitude * pulse
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
-        drawLine(Color(0xFF45404F), Offset(0f, centerY), Offset(size.width, centerY), 1.dp.toPx())
-        // Subtle outer glow under the main continuous stroke.
+        drawLine(Color(0xFF45404F), androidx.compose.ui.geometry.Offset(0f, centerY), androidx.compose.ui.geometry.Offset(size.width, centerY), 1.dp.toPx())
         drawPath(path, Purple.copy(alpha = 0.20f), style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round))
         drawPath(path, Purple, style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round))
     }
