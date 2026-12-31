@@ -143,7 +143,10 @@ private fun RhythmWaveScreen() {
                         onPosition = { positionMs = it },
                         onDuration = { durationMs = it },
                         onCompleted = {
-                            if (currentIndex < playlist.lastIndex) currentIndex += 1
+                            if (currentIndex < playlist.lastIndex) {
+                                analysisReady = false
+                                currentIndex += 1
+                            }
                         }
                     )
                     // Waveform is drawn over the video near its lower edge, as in the reference.
