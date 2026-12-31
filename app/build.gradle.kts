@@ -12,8 +12,8 @@ android {
         applicationId = "com.rhythmwave.app"
         minSdk = 23
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.7"
+        versionCode = 8
+        versionName = "0.8"
     }
 
     // Keep Java and Kotlin bytecode targets aligned.
