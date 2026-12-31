@@ -565,13 +565,14 @@ private fun Waveform(
         val eventStart = if (durationMs > 32000L) 1000L + (trackSeed % (durationMs - 31000L).coerceAtLeast(1L)) else -1L
         if (eventOccurs && eventStart >= 0L && currentMs < eventStart + 30000L && currentMs + visibleMs > eventStart) {
             val cycleMs = (overdriveFrequency.coerceIn(0.3f, 2.5f) * 1000f).toLong().coerceAtLeast(300L)
-            // Positive/zero settings are hold times; the remaining cycle is split
-            // into smooth cosine transitions up and down.
+            // Keep both slopes long enough to look fluid. The two hold durations
+            // are proportionally fitted into whatever time remains in the cycle.
+            val transitionMs = minOf(cycleMs / 2L, maxOf(120L, cycleMs / 4L))
+            val availableHoldMs = (cycleMs - transitionMs * 2L).coerceAtLeast(0L)
             val requestedHolds = overdrivePositiveMs.toLong().coerceAtLeast(0L) + overdriveZeroMs.toLong().coerceAtLeast(0L)
-            val holdScale = if (requestedHolds > cycleMs - 120L) (cycleMs - 120L).coerceAtLeast(0L).toFloat() / requestedHolds.coerceAtLeast(1L).toFloat() else 1f
+            val holdScale = if (requestedHolds > availableHoldMs) availableHoldMs.toFloat() / requestedHolds.coerceAtLeast(1L).toFloat() else 1f
             val positiveHold = (overdrivePositiveMs.toLong().coerceAtLeast(0L) * holdScale).toLong()
             val zeroHold = (overdriveZeroMs.toLong().coerceAtLeast(0L) * holdScale).toLong()
-            val transitionMs = ((cycleMs - positiveHold - zeroHold) / 2L).coerceAtLeast(1L)
             val upEnd = transitionMs
             val maxEnd = upEnd + positiveHold
             val downEnd = maxEnd + transitionMs
@@ -586,7 +587,9 @@ private fun Waveform(
                     phase < downEnd -> 0.5f + 0.5f * kotlin.math.cos(((phase - maxEnd).toFloat() / transitionMs) * Math.PI).toFloat()
                     else -> 0f
                 }
-                levels[i] = max(levels[i], envelope)
+                // Overdrive completely replaces the audio level: it always travels
+                // between zero and full amplitude, independent of the soundtrack.
+                levels[i] = envelope
             }
         }
 
@@ -613,31 +616,41 @@ private fun Waveform(
         path.lineTo(size.width, baseline)
 
         val overdriveActive = eventOccurs && eventStart >= 0L && currentMs >= eventStart && currentMs < eventStart + 30000L
-        val pulsePhase = if (overdriveActive) ((currentMs - eventStart) % (overdriveFrequency * 1000f).toLong().coerceAtLeast(300L)).toFloat() /
-            (overdriveFrequency * 1000f).coerceAtLeast(300f) else 0f
-        val pulseAlpha = if (overdriveActive) 0.72f + 0.28f * (0.5f + 0.5f * kotlin.math.sin(pulsePhase * 2f * Math.PI).toFloat()) else 1f
+        val cycleForPulse = (overdriveFrequency * 1000f).toLong().coerceAtLeast(300L)
+        val pulsePhase = if (overdriveActive) ((currentMs - eventStart) % cycleForPulse).toFloat() / cycleForPulse else 0f
+        // Vivid colors blend continuously rather than strobing abruptly.
+        val palette = listOf(
+            Color(0xFFFF315B), Color(0xFFFF8A24), Color(0xFFFFE34D),
+            Color(0xFF42F58D), Color(0xFF24D9FF), Color(0xFF477BFF),
+            Color(0xFFB44CFF), Color(0xFFFF4FC8)
+        )
+        val colorPosition = if (overdriveActive) ((currentMs - eventStart) / 650L).toFloat() else 0f
+        val paletteIndex = kotlin.math.floor(colorPosition).toInt().mod(palette.size)
+        val colorBlend = if (overdriveActive) (colorPosition - kotlin.math.floor(colorPosition)).coerceIn(0f, 1f) else 0f
+        val waveColor = if (overdriveActive) Color.lerp(palette[paletteIndex], palette[(paletteIndex + 1) % palette.size], colorBlend) else Purple
+        val pulseAlpha = if (overdriveActive) 0.78f + 0.22f * (0.5f + 0.5f * kotlin.math.sin(pulsePhase * 2f * Math.PI).toFloat()) else 1f
         drawPath(
             path,
-            color = Purple.copy(alpha = 0.20f * pulseAlpha),
-            style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round)
+            color = waveColor.copy(alpha = 0.32f * pulseAlpha),
+            style = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
         )
         drawPath(
             path,
-            color = Purple.copy(alpha = pulseAlpha),
-            style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+            color = waveColor.copy(alpha = pulseAlpha),
+            style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round)
         )
 
         val centerIndex = (points / 2).coerceIn(0, levels.lastIndex)
         val markerY = baseline - levels[centerIndex] * maxRise
         drawCircle(
-            color = Color.White.copy(alpha = 0.92f),
+            color = if (overdriveActive) waveColor else Color.White.copy(alpha = 0.92f),
             radius = 5.2.dp.toPx(),
             center = Offset(centerX, markerY),
-            style = Stroke(width = 1.5.dp.toPx())
+            style = Stroke(width = 1.8.dp.toPx())
         )
         drawCircle(
-            color = Color.White.copy(alpha = 0.12f),
-            radius = 2.dp.toPx(),
+            color = waveColor.copy(alpha = if (overdriveActive) 0.35f else 0.12f),
+            radius = 2.5.dp.toPx(),
             center = Offset(centerX, markerY)
         )
     }
