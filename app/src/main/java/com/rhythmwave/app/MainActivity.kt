@@ -71,6 +71,11 @@ private fun RhythmWaveScreen() {
     var seekRequestMs by remember { mutableLongStateOf(-1L) }
     var seekTargetMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var overdriveChance by remember { mutableFloatStateOf(25f) }
+    var overdriveFrequency by remember { mutableFloatStateOf(0.8f) }
+    var overdrivePositiveMs by remember { mutableFloatStateOf(400f) }
+    var overdriveZeroMs by remember { mutableFloatStateOf(400f) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) {
@@ -158,7 +163,11 @@ private fun RhythmWaveScreen() {
                         samples = waveSamples,
                         positionMs = positionMs,
                         durationMs = durationMs,
-                        sensitivity = sensitivity
+                        sensitivity = sensitivity,
+                        overdriveChance = overdriveChance,
+                        overdriveFrequency = overdriveFrequency,
+                        overdrivePositiveMs = overdrivePositiveMs,
+                        overdriveZeroMs = overdriveZeroMs
                     )
                     if (analyzing) {
                         Surface(
@@ -203,8 +212,25 @@ private fun RhythmWaveScreen() {
                 color = if (analyzing) Color(0xFFFFC66D) else Color(0xFF9994A5),
                 fontSize = 11.sp
             )
-            Text("ЧУВСТВИТЕЛЬНОСТЬ · СЛИЯНИЕ ПИКОВ", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
-            Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.4f..2.2f)
+            TabRow(selectedTabIndex = selectedTab, containerColor = Background, contentColor = Purple) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("ВОЛНА") })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("OVERDRIVE") })
+            }
+            if (selectedTab == 0) {
+                Text("ЧУВСТВИТЕЛЬНОСТЬ · СЛИЯНИЕ ПИКОВ", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
+                Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.4f..2.2f)
+                Text("25% пульсаций — отрицательные", color = Color(0xFFAAA4B8), fontSize = 11.sp)
+            } else {
+                Text("Шанс запуска: " + overdriveChance.toInt() + "%", color = Color.White, fontSize = 12.sp)
+                Slider(value = overdriveChance, onValueChange = { overdriveChance = it }, valueRange = 0f..100f)
+                Text("Частота цикла: " + overdriveFrequency + " сек", color = Color.White, fontSize = 12.sp)
+                Slider(value = overdriveFrequency, onValueChange = { overdriveFrequency = it }, valueRange = 0.3f..2.5f)
+                Text("Длительность максимума: " + overdrivePositiveMs.toInt() + " мс", color = Color.White, fontSize = 12.sp)
+                Slider(value = overdrivePositiveMs, onValueChange = { overdrivePositiveMs = it }, valueRange = 100f..1400f)
+                Text("Длительность нуля: " + overdriveZeroMs.toInt() + " мс", color = Color.White, fontSize = 12.sp)
+                Slider(value = overdriveZeroMs, onValueChange = { overdriveZeroMs = it }, valueRange = 100f..1400f)
+                Text("Overdrive длится 30 секунд; яркость пульсирует мягко, без резкого мигания.", color = Color(0xFFAAA4B8), fontSize = 11.sp)
+            }
         }
     }
 }
@@ -450,7 +476,11 @@ private fun Waveform(
     samples: FloatArray,
     positionMs: Long,
     durationMs: Long,
-    sensitivity: Float
+    sensitivity: Float,
+    overdriveChance: Float,
+    overdriveFrequency: Float,
+    overdrivePositiveMs: Float,
+    overdriveZeroMs: Float
 ) {
     // The playhead stays fixed in the middle. Past travels left; analyzed future stays right.
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
