@@ -565,16 +565,27 @@ private fun Waveform(
         val eventStart = if (durationMs > 32000L) 1000L + (trackSeed % (durationMs - 31000L).coerceAtLeast(1L)) else -1L
         if (eventOccurs && eventStart >= 0L && currentMs < eventStart + 30000L && currentMs + visibleMs > eventStart) {
             val cycleMs = (overdriveFrequency.coerceIn(0.3f, 2.5f) * 1000f).toLong().coerceAtLeast(300L)
-            val positiveMs = overdrivePositiveMs.toLong().coerceIn(100L, cycleMs - 100L)
-            val zeroMs = overdriveZeroMs.toLong().coerceIn(100L, cycleMs - positiveMs)
+            // Positive/zero settings are hold times; the remaining cycle is split
+            // into smooth cosine transitions up and down.
+            val requestedHolds = overdrivePositiveMs.toLong().coerceAtLeast(0L) + overdriveZeroMs.toLong().coerceAtLeast(0L)
+            val holdScale = if (requestedHolds > cycleMs - 120L) (cycleMs - 120L).coerceAtLeast(0L).toFloat() / requestedHolds.coerceAtLeast(1L).toFloat() else 1f
+            val positiveHold = (overdrivePositiveMs.toLong().coerceAtLeast(0L) * holdScale).toLong()
+            val zeroHold = (overdriveZeroMs.toLong().coerceAtLeast(0L) * holdScale).toLong()
+            val transitionMs = ((cycleMs - positiveHold - zeroHold) / 2L).coerceAtLeast(1L)
+            val upEnd = transitionMs
+            val maxEnd = upEnd + positiveHold
+            val downEnd = maxEnd + transitionMs
             for (i in 0..points) {
                 val x = size.width * i / points
                 val timeMs = (currentMs + (x / size.width - 0.5f) * visibleMs).toLong()
                 if (timeMs < eventStart || timeMs >= eventStart + 30000L) continue
                 val phase = (timeMs - eventStart) % cycleMs
-                val envelope = if (phase < positiveMs) {
-                    0.5f - 0.5f * kotlin.math.cos((phase.toFloat() / positiveMs) * Math.PI).toFloat()
-                } else if (phase < positiveMs + zeroMs) 0f else 0f
+                val envelope = when {
+                    phase < upEnd -> 0.5f - 0.5f * kotlin.math.cos((phase.toFloat() / transitionMs) * Math.PI).toFloat()
+                    phase < maxEnd -> 1f
+                    phase < downEnd -> 0.5f + 0.5f * kotlin.math.cos(((phase - maxEnd).toFloat() / transitionMs) * Math.PI).toFloat()
+                    else -> 0f
+                }
                 levels[i] = max(levels[i], envelope)
             }
         }
@@ -601,14 +612,18 @@ private fun Waveform(
         }
         path.lineTo(size.width, baseline)
 
+        val overdriveActive = eventOccurs && eventStart >= 0L && currentMs >= eventStart && currentMs < eventStart + 30000L
+        val pulsePhase = if (overdriveActive) ((currentMs - eventStart) % (overdriveFrequency * 1000f).toLong().coerceAtLeast(300L)).toFloat() /
+            (overdriveFrequency * 1000f).coerceAtLeast(300f) else 0f
+        val pulseAlpha = if (overdriveActive) 0.72f + 0.28f * (0.5f + 0.5f * kotlin.math.sin(pulsePhase * 2f * Math.PI).toFloat()) else 1f
         drawPath(
             path,
-            color = Purple.copy(alpha = 0.20f),
+            color = Purple.copy(alpha = 0.20f * pulseAlpha),
             style = Stroke(width = 9.dp.toPx(), cap = StrokeCap.Round)
         )
         drawPath(
             path,
-            color = Purple,
+            color = Purple.copy(alpha = pulseAlpha),
             style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
         )
 
