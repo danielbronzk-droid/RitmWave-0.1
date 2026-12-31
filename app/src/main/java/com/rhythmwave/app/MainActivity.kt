@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -627,7 +628,7 @@ private fun Waveform(
         val colorPosition = if (overdriveActive) ((currentMs - eventStart) / 650L).toFloat() else 0f
         val paletteIndex = kotlin.math.floor(colorPosition).toInt().mod(palette.size)
         val colorBlend = if (overdriveActive) (colorPosition - kotlin.math.floor(colorPosition)).coerceIn(0f, 1f) else 0f
-        val waveColor = if (overdriveActive) Color.lerp(palette[paletteIndex], palette[(paletteIndex + 1) % palette.size], colorBlend) else Purple
+        val waveColor = if (overdriveActive) lerp(palette[paletteIndex], palette[(paletteIndex + 1) % palette.size], colorBlend) else Purple
         val pulseAlpha = if (overdriveActive) 0.78f + 0.22f * (0.5f + 0.5f * kotlin.math.sin(pulsePhase * 2f * Math.PI).toFloat()) else 1f
         drawPath(
             path,
