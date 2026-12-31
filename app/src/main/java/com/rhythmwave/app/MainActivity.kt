@@ -540,7 +540,7 @@ private fun Waveform(
         }
 
         // Replace sharp downward spikes with smooth positive accents reaching full amplitude.
-        data class WaveAccent(val centerMs: Long, val widthMs: Long)
+        data class WaveAccent(val centerMs: Long, val widthMs: Long, val negative: Boolean)
         val accents = ArrayList<WaveAccent>()
         var nextAccent = 0L
         var seed = 0x4D595DF4L
@@ -548,7 +548,7 @@ private fun Waveform(
             seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
             nextAccent += 3000L + (seed % 4001L)
             seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
-            accents.add(WaveAccent(nextAccent, 500L + (seed % 1501L)))
+            accents.add(WaveAccent(nextAccent, 500L + (seed % 1501L), (seed % 100L) < 25L))
         }
         for (i in 0..points) {
             val x = size.width * i / points
@@ -556,7 +556,27 @@ private fun Waveform(
             val accent = accents.firstOrNull { kotlin.math.abs(timeMs - it.centerMs) <= it.widthMs / 2L } ?: continue
             val normalized = (kotlin.math.abs(timeMs - accent.centerMs).toFloat() / (accent.widthMs / 2f)).coerceIn(0f, 1f)
             val bump = 0.5f + 0.5f * kotlin.math.cos(normalized * Math.PI).toFloat()
-            levels[i] = max(levels[i], bump)
+            if (accent.negative) levels[i] *= (1f - bump) else levels[i] = max(levels[i], bump)
+        }
+
+        // One 30-second Overdrive event at most once per track.
+        val trackSeed = (durationMs * 31L + samples.size * 17L) and 0x7FFFFFFFL
+        val eventOccurs = (trackSeed % 10000L) < (overdriveChance.coerceIn(0f, 100f) * 100f).toLong()
+        val eventStart = if (durationMs > 32000L) 1000L + (trackSeed % (durationMs - 31000L).coerceAtLeast(1L)) else -1L
+        if (eventOccurs && eventStart >= 0L && currentMs < eventStart + 30000L && currentMs + visibleMs > eventStart) {
+            val cycleMs = (overdriveFrequency.coerceIn(0.3f, 2.5f) * 1000f).toLong().coerceAtLeast(300L)
+            val positiveMs = overdrivePositiveMs.toLong().coerceIn(100L, cycleMs - 100L)
+            val zeroMs = overdriveZeroMs.toLong().coerceIn(100L, cycleMs - positiveMs)
+            for (i in 0..points) {
+                val x = size.width * i / points
+                val timeMs = (currentMs + (x / size.width - 0.5f) * visibleMs).toLong()
+                if (timeMs < eventStart || timeMs >= eventStart + 30000L) continue
+                val phase = (timeMs - eventStart) % cycleMs
+                val envelope = if (phase < positiveMs) {
+                    0.5f - 0.5f * kotlin.math.cos((phase.toFloat() / positiveMs) * Math.PI).toFloat()
+                } else if (phase < positiveMs + zeroMs) 0f else 0f
+                levels[i] = max(levels[i], envelope)
+            }
         }
 
         // Catmull-Rom style cubic segments create rounded, continuous peaks.
