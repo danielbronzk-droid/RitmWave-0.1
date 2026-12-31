@@ -54,86 +54,126 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun RhythmWaveScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = context as? ComponentActivity
     var sensitivity by remember { mutableFloatStateOf(1f) }
-    var localVideo by remember { mutableStateOf<Uri?>(null) }
+    var playlist by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var currentIndex by remember { mutableIntStateOf(0) }
+    val localVideo = playlist.getOrNull(currentIndex)
     var waveSamples by remember { mutableStateOf<FloatArray>(floatArrayOf()) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var analyzing by remember { mutableStateOf(false) }
-    var analysisMessage by remember { mutableStateOf("Выбери локальное видео") }
+    var analysisMessage by remember { mutableStateOf("Выбери видео") }
+    var analysisReady by remember { mutableStateOf(false) }
+    var landscape by remember { mutableStateOf(false) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) { }
-            localVideo = uri
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            val readable = uris.toList()
+            readable.forEach { uri ->
+                try {
+                    context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) { }
+            }
+            playlist = readable
+            currentIndex = 0
             waveSamples = floatArrayOf()
             positionMs = 0L
             durationMs = 0L
-            analyzing = true
-            analysisMessage = "Анализирую аудиодорожку…"
+            analysisReady = false
         }
     }
 
     LaunchedEffect(localVideo) {
         val uri = localVideo ?: return@LaunchedEffect
         analyzing = true
+        analysisReady = false
+        positionMs = 0L
+        durationMs = 0L
+        waveSamples = floatArrayOf()
         analysisMessage = "Анализирую аудиодорожку…"
         val result = withContext(Dispatchers.IO) {
             try { analyzeAudio(context, uri) } catch (_: Exception) { floatArrayOf() }
         }
         waveSamples = result
         analyzing = false
+        analysisReady = true
         analysisMessage = if (result.isEmpty()) "Аудиодорожка не найдена или не поддерживается" else "Аудио проанализировано · " + result.size + " участков"
+    }
+
+    DisposableEffect(landscape, activity) {
+        val previous = activity?.requestedOrientation
+        activity?.requestedOrientation = if (landscape)
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        onDispose {
+            if (previous != null) activity.requestedOrientation = previous
+        }
     }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Column(
-            modifier = Modifier.fillMaxSize().background(Background).padding(horizontal = 18.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxSize().background(Background).padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("RHYTHM WAVE", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            Text("AUDIO VISUALIZER", color = Purple, fontSize = 11.sp, letterSpacing = 3.sp)
-            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column {
+                    Text("RHYTHM WAVE", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("AUDIO VISUALIZER", color = Purple, fontSize = 10.sp, letterSpacing = 3.sp)
+                }
+                TextButton(onClick = { landscape = !landscape }) {
+                    Text(if (landscape) "ПОВЕРНУТЬ ↕" else "ПОВЕРНУТЬ ↔", color = Purple)
+                }
+            }
             Button(
                 onClick = { picker.launch(arrayOf("video/*")) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Purple)
-            ) { Text(if (localVideo == null) "ВЫБРАТЬ ЛОКАЛЬНОЕ ВИДЕО" else "ВЫБРАТЬ ДРУГОЕ ВИДЕО") }
+            ) { Text(if (playlist.isEmpty()) "ВЫБРАТЬ ВИДЕО" else "ВЫБРАТЬ ВИДЕО · ${playlist.size}") }
 
-            Spacer(Modifier.height(10.dp))
             Box(
                 modifier = Modifier.fillMaxWidth().weight(1f).background(Color(0xFF15151E), RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 if (localVideo != null) {
                     LocalVideoPlayer(
-                        uri = localVideo!!,
+                        uri = localVideo,
+                        playWhenReady = analysisReady,
                         modifier = Modifier.fillMaxSize(),
                         onPosition = { positionMs = it },
-                        onDuration = { durationMs = it }
+                        onDuration = { durationMs = it },
+                        onCompleted = {
+                            if (currentIndex < playlist.lastIndex) currentIndex += 1
+                        }
                     )
+                    // Waveform is drawn over the video near its lower edge, as in the reference.
+                    Waveform(
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(if (landscape) 92.dp else 104.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        samples = waveSamples,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        sensitivity = sensitivity
+                    )
+                    if (analyzing) {
+                        Surface(
+                            modifier = Modifier.align(Alignment.Center),
+                            color = Color(0xCC101018),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Анализ аудио… видео на паузе", color = Color.White, modifier = Modifier.padding(14.dp))
+                        }
+                    }
                 } else {
                     Text("Здесь будет видео", color = Color(0xFF888899))
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
-            Text("AUDIO WAVEFORM", color = Color.White, fontWeight = FontWeight.SemiBold)
-            Waveform(
-                modifier = Modifier.fillMaxWidth().height(116.dp),
-                samples = waveSamples,
-                positionMs = positionMs,
-                durationMs = durationMs,
-                sensitivity = sensitivity
-            )
             Text(
-                analysisMessage,
+                if (playlist.isNotEmpty()) "Видео ${currentIndex + 1} из ${playlist.size} · $analysisMessage" else analysisMessage,
                 color = if (analyzing) Color(0xFFFFC66D) else Color(0xFF9994A5),
                 fontSize = 11.sp
             )
-            Spacer(Modifier.height(8.dp))
             Text("ЧУВСТВИТЕЛЬНОСТЬ · СЛИЯНИЕ ПИКОВ", color = Color.White, modifier = Modifier.align(Alignment.Start), fontSize = 12.sp)
             Slider(value = sensitivity, onValueChange = { sensitivity = it }, valueRange = 0.4f..2.2f)
         }
@@ -143,21 +183,28 @@ private fun RhythmWaveScreen() {
 @Composable
 private fun LocalVideoPlayer(
     uri: Uri,
+    playWhenReady: Boolean,
     modifier: Modifier = Modifier,
     onPosition: (Long) -> Unit,
-    onDuration: (Long) -> Unit
+    onDuration: (Long) -> Unit,
+    onCompleted: () -> Unit
 ) {
     val latestPosition by rememberUpdatedState(onPosition)
     val latestDuration by rememberUpdatedState(onDuration)
+    val latestCompleted by rememberUpdatedState(onCompleted)
     AndroidView(
         modifier = modifier,
         factory = { context ->
             LocalVideoSurface(context).apply {
-                load(uri, { latestPosition(it) }, { latestDuration(it) })
+                load(uri, playWhenReady, { latestPosition(it) }, { latestDuration(it) }, { latestCompleted() })
             }
         },
         update = { view ->
-            if (view.currentUri != uri) view.load(uri, { latestPosition(it) }, { latestDuration(it) })
+            if (view.currentUri != uri) {
+                view.load(uri, playWhenReady, { latestPosition(it) }, { latestDuration(it) }, { latestCompleted() })
+            } else {
+                view.setPlaybackEnabled(playWhenReady)
+            }
         },
         onRelease = { it.release() }
     )
@@ -171,6 +218,9 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
     private val surface = SurfaceView(context)
     private val handler = Handler(Looper.getMainLooper())
     private var positionCallback: ((Long) -> Unit)? = null
+    private var completionCallback: (() -> Unit)? = null
+    private var playbackEnabled = false
+    private var prepared = false
     private val ticker = object : Runnable {
         override fun run() {
             val mp = player
@@ -183,26 +233,50 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
 
     init { addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
 
-    fun load(uri: Uri, onPosition: (Long) -> Unit, onDuration: (Long) -> Unit) {
+    fun setPlaybackEnabled(enabled: Boolean) {
+        playbackEnabled = enabled
+        val mp = player ?: return
+        if (!prepared) return
+        try {
+            if (enabled && !mp.isPlaying) {
+                mp.start()
+                handler.removeCallbacks(ticker)
+                handler.post(ticker)
+            } else if (!enabled && mp.isPlaying) {
+                mp.pause()
+                handler.removeCallbacks(ticker)
+            }
+        } catch (_: Exception) { }
+    }
+
+    fun load(uri: Uri, shouldPlay: Boolean, onPosition: (Long) -> Unit, onDuration: (Long) -> Unit, onCompleted: () -> Unit) {
         release()
         currentUri = uri
         positionCallback = onPosition
+        completionCallback = onCompleted
+        playbackEnabled = shouldPlay
         val media = MediaPlayer()
         player = media
         try {
             media.setDataSource(context, uri)
             media.setOnPreparedListener { mp ->
+                prepared = true
                 onDuration(mp.duration.toLong())
-                mp.start()
-                handler.post(ticker)
+                if (playbackEnabled) {
+                    mp.start()
+                    handler.post(ticker)
+                }
             }
-            media.setOnCompletionListener { onPosition(media.duration.toLong()) }
+            media.setOnCompletionListener {
+                onPosition(media.duration.toLong())
+                completionCallback?.invoke()
+            }
             media.setOnErrorListener { _, _, _ -> true }
-            var prepared = false
+            var surfaceReady = false
             val callback = object : SurfaceHolder.Callback {
                 override fun surfaceCreated(holder: SurfaceHolder) {
-                    if (!prepared && player === media) {
-                        prepared = true
+                    if (!surfaceReady && player === media) {
+                        surfaceReady = true
                         try {
                             media.setSurface(holder.surface)
                             media.prepareAsync()
@@ -214,7 +288,7 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
             }
             holderCallback = callback
             surface.holder.addCallback(callback)
-            if (surface.holder.surface.isValid && !prepared) callback.surfaceCreated(surface.holder)
+            if (surface.holder.surface.isValid && !surfaceReady) callback.surfaceCreated(surface.holder)
         } catch (_: Exception) { }
     }
 
@@ -222,6 +296,7 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
         handler.removeCallbacks(ticker)
         holderCallback?.let { surface.holder.removeCallback(it) }
         holderCallback = null
+        prepared = false
         try { player?.stop() } catch (_: Exception) { }
         try { player?.release() } catch (_: Exception) { }
         player = null
@@ -387,28 +462,26 @@ private fun Waveform(
             levels[i] = if (weightTotal > 0f) (total / weightTotal).coerceIn(0f, 1f) else 0f
         }
 
-        // If a maximum-level plateau lasts a while, add a small deterministic dip.
-        // Dip locations are stable while scrolling and are at least 3 seconds apart.
-        val dipIntervalMs = 3000L
-        val dipWidthMs = 180L
-        val dipDepth = 0.24f
+        // Smooth zero-dips at seeded random timeline positions, spaced 3–7 seconds apart.
+        // The schedule is stable during playback so the dips do not flicker while scrolling.
+        val dipCenters = ArrayList<Long>()
+        var nextDip = 1800L
+        var seed = 0x4D595DF4L
+        while (nextDip < durationMs + 8000L) {
+            seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
+            val interval = 3000L + (seed % 4001L)
+            nextDip += interval
+            dipCenters.add(nextDip)
+        }
+        val dipWidthMs = 150L
         for (i in 0..points) {
             val x = size.width * i / points
             val timeMs = (currentMs + (x / size.width - 0.5f) * visibleMs).toLong()
-            if (timeMs < 0L || timeMs >= durationMs) continue
-            val sampleIndex = (timeMs / 50L).toInt().coerceIn(0, samples.lastIndex)
-            val isLongMaximum = samples[sampleIndex] >= 0.94f &&
-                (sampleIndex > 0 && samples[sampleIndex - 1] >= 0.94f) &&
-                (sampleIndex < samples.lastIndex && samples[sampleIndex + 1] >= 0.94f)
-            if (isLongMaximum) {
-                val bucket = timeMs / dipIntervalMs
-                val phase = ((bucket * 1103515245L + 12345L) ushr 16) % 2200L
-                val dipCenter = bucket * dipIntervalMs + 400L + phase
-                val distance = kotlin.math.abs(timeMs - dipCenter).toFloat()
-                if (distance < dipWidthMs / 2f) {
-                    val fade = 1f - distance / (dipWidthMs / 2f)
-                    levels[i] = (levels[i] * (1f - dipDepth * fade)).coerceIn(0f, 1f)
-                }
+            val nearestDip = dipCenters.minByOrNull { kotlin.math.abs(it - timeMs) } ?: continue
+            val distance = kotlin.math.abs(timeMs - nearestDip).toFloat()
+            if (distance < dipWidthMs / 2f) {
+                val fade = 0.5f + 0.5f * kotlin.math.cos((distance / (dipWidthMs / 2f)) * Math.PI).toFloat()
+                levels[i] *= (1f - fade)
             }
         }
 
