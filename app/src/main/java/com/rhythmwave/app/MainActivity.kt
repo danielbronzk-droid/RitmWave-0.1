@@ -426,11 +426,19 @@ private fun Waveform(
         val centerX = size.width * 0.5f
         val visibleMs = 8000f
 
+        // Upper and lower guides show the waveform's maximum and minimum limits.
+        val guideColor = Color(0xFF77717F).copy(alpha = 0.72f)
         drawLine(
-            color = Color(0xFF77717F),
+            color = guideColor,
+            start = Offset(0f, baseline - maxRise),
+            end = Offset(size.width, baseline - maxRise),
+            strokeWidth = 1.2.dp.toPx()
+        )
+        drawLine(
+            color = guideColor,
             start = Offset(0f, baseline),
             end = Offset(size.width, baseline),
-            strokeWidth = 1.4.dp.toPx()
+            strokeWidth = 1.2.dp.toPx()
         )
 
         if (samples.isEmpty() || durationMs <= 0L) return@Canvas
@@ -465,27 +473,44 @@ private fun Waveform(
             levels[i] = if (weightTotal > 0f) (total / weightTotal).coerceIn(0f, 1f) else 0f
         }
 
-        // Smooth zero-dips at seeded random timeline positions, spaced 3–7 seconds apart.
-        // The schedule is stable during playback so the dips do not flicker while scrolling.
-        val dipCenters = ArrayList<Long>()
-        var nextDip = 1800L
+        // Random zero-level dropouts, separated by 3–7 seconds.
+        // Each holds at zero for 0.7–2 seconds; some have sharp edges, others fade smoothly.
+        data class WaveDip(val startMs: Long, val holdMs: Long, val rampMs: Long, val sharp: Boolean)
+        val dips = ArrayList<WaveDip>()
+        var nextStart = 0L
         var seed = 0x4D595DF4L
-        while (nextDip < durationMs + 8000L) {
+        while (nextStart < durationMs + 8000L) {
             seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
-            val interval = 3000L + (seed % 4001L)
-            nextDip += interval
-            dipCenters.add(nextDip)
+            val holdMs = 700L + (seed % 1301L)
+            seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
+            val sharp = (seed and 1L) == 0L
+            seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
+            val rampMs = if (sharp) 0L else 180L + (seed % 421L)
+            nextStart += 3000L + (seed % 4001L)
+            dips.add(WaveDip(nextStart, holdMs, rampMs, sharp))
         }
-        val dipWidthMs = 150L
+
         for (i in 0..points) {
             val x = size.width * i / points
             val timeMs = (currentMs + (x / size.width - 0.5f) * visibleMs).toLong()
-            val nearestDip = dipCenters.minByOrNull { kotlin.math.abs(it - timeMs) } ?: continue
-            val distance = kotlin.math.abs(timeMs - nearestDip).toFloat()
-            if (distance < dipWidthMs / 2f) {
-                val fade = 0.5f + 0.5f * kotlin.math.cos((distance / (dipWidthMs / 2f)) * Math.PI).toFloat()
-                levels[i] *= (1f - fade)
+            val dip = dips.firstOrNull { timeMs >= it.startMs - it.rampMs && timeMs <= it.startMs + it.holdMs + it.rampMs }
+                ?: continue
+            val factor = if (dip.sharp) {
+                if (timeMs >= dip.startMs && timeMs <= dip.startMs + dip.holdMs) 0f else 1f
+            } else {
+                when {
+                    timeMs < dip.startMs -> {
+                        val t = ((timeMs - (dip.startMs - dip.rampMs)).toFloat() / dip.rampMs).coerceIn(0f, 1f)
+                        0.5f + 0.5f * kotlin.math.cos(t * Math.PI).toFloat()
+                    }
+                    timeMs <= dip.startMs + dip.holdMs -> 0f
+                    else -> {
+                        val t = ((timeMs - dip.startMs - dip.holdMs).toFloat() / dip.rampMs).coerceIn(0f, 1f)
+                        0.5f - 0.5f * kotlin.math.cos(t * Math.PI).toFloat()
+                    }
+                }
             }
+            levels[i] *= factor
         }
 
         // Catmull-Rom style cubic segments create rounded, continuous peaks.
