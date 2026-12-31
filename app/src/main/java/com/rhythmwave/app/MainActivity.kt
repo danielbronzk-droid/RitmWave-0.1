@@ -16,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -66,21 +67,20 @@ private fun RhythmWaveScreen() {
     var analysisMessage by remember { mutableStateOf("Выбери видео") }
     var analysisReady by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
+    var userPaused by remember { mutableStateOf(false) }
+    var seekRequestMs by remember { mutableLongStateOf(-1L) }
+    var seekTargetMs by remember { mutableLongStateOf(0L) }
+    var isSeeking by remember { mutableStateOf(false) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) {
-            val readable = uris.toList()
-            readable.forEach { uri ->
-                try {
-                    context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (_: Exception) { }
-            }
-            playlist = readable
+            playlist = uris
             currentIndex = 0
             waveSamples = floatArrayOf()
             positionMs = 0L
             durationMs = 0L
             analysisReady = false
+            userPaused = false
         }
     }
 
@@ -91,7 +91,7 @@ private fun RhythmWaveScreen() {
         positionMs = 0L
         durationMs = 0L
         waveSamples = floatArrayOf()
-        analysisMessage = "Анализирую аудиодорожку…"
+        analysisMessage = "Несмей вытаскивать и сиди смирно"
         val result = withContext(Dispatchers.IO) {
             try { analyzeAudio(context, uri) } catch (_: Exception) { floatArrayOf() }
         }
@@ -126,7 +126,7 @@ private fun RhythmWaveScreen() {
                 }
             }
             Button(
-                onClick = { picker.launch(arrayOf("video/*")) },
+                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                 modifier = Modifier.fillMaxWidth(),
                 colors = ButtonDefaults.buttonColors(containerColor = Purple)
             ) { Text(if (playlist.isEmpty()) "ВЫБРАТЬ ВИДЕО" else "ВЫБРАТЬ ВИДЕО · ${playlist.size}") }
@@ -138,13 +138,15 @@ private fun RhythmWaveScreen() {
                 if (localVideo != null) {
                     LocalVideoPlayer(
                         uri = localVideo,
-                        playWhenReady = analysisReady,
+                        playWhenReady = analysisReady && !userPaused,
+                        seekRequestMs = seekRequestMs,
                         modifier = Modifier.fillMaxSize(),
                         onPosition = { positionMs = it },
                         onDuration = { durationMs = it },
                         onCompleted = {
                             if (currentIndex < playlist.lastIndex) {
                                 analysisReady = false
+                                userPaused = false
                                 currentIndex += 1
                             }
                         }
@@ -164,12 +166,36 @@ private fun RhythmWaveScreen() {
                             color = Color(0xCC101018),
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Text("Анализ аудио… видео на паузе", color = Color.White, modifier = Modifier.padding(14.dp))
+                            Text("Несмей вытаскивать и сиди смирно", color = Color.White, modifier = Modifier.padding(14.dp))
                         }
                     }
                 } else {
                     Text("Здесь будет видео", color = Color(0xFF888899))
                 }
+            }
+
+            if (localVideo != null && !analyzing) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { userPaused = !userPaused }) {
+                        Text(if (userPaused) "▶ ПРОДОЛЖИТЬ" else "Ⅱ ПАУЗА", color = Purple)
+                    }
+                    TextButton(onClick = { seekRequestMs = (positionMs - 10000L).coerceAtLeast(0L) }) {
+                        Text("−10с", color = Color.White)
+                    }
+                    TextButton(onClick = { seekRequestMs = (positionMs + 10000L).coerceAtMost(durationMs) }) {
+                        Text("+10с", color = Color.White)
+                    }
+                }
+                Slider(
+                    value = (if (isSeeking) seekTargetMs else positionMs).toFloat().coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat()),
+                    onValueChange = { isSeeking = true; seekTargetMs = it.toLong() },
+                    onValueChangeFinished = {
+                        seekRequestMs = seekTargetMs
+                        positionMs = seekTargetMs
+                        isSeeking = false
+                    },
+                    valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat()
+                )
             }
 
             Text(
@@ -187,6 +213,7 @@ private fun RhythmWaveScreen() {
 private fun LocalVideoPlayer(
     uri: Uri,
     playWhenReady: Boolean,
+    seekRequestMs: Long,
     modifier: Modifier = Modifier,
     onPosition: (Long) -> Unit,
     onDuration: (Long) -> Unit,
@@ -207,6 +234,7 @@ private fun LocalVideoPlayer(
                 view.load(uri, playWhenReady, { latestPosition(it) }, { latestDuration(it) }, { latestCompleted() })
             } else {
                 view.setPlaybackEnabled(playWhenReady)
+                if (seekRequestMs >= 0L) view.seekTo(seekRequestMs)
             }
         },
         onRelease = { it.release() }
@@ -224,6 +252,7 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
     private var completionCallback: (() -> Unit)? = null
     private var playbackEnabled = false
     private var prepared = false
+    private var lastSeekRequestMs = -1L
     private val ticker = object : Runnable {
         override fun run() {
             val mp = player
@@ -235,6 +264,12 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
     }
 
     init { addView(surface, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)) }
+
+    fun seekTo(positionMs: Long) {
+        if (!prepared || positionMs == lastSeekRequestMs) return
+        lastSeekRequestMs = positionMs
+        try { player?.seekTo(positionMs.coerceIn(0L, (player?.duration ?: 0).toLong()).toInt()) } catch (_: Exception) { }
+    }
 
     fun setPlaybackEnabled(enabled: Boolean) {
         playbackEnabled = enabled
@@ -300,6 +335,7 @@ private class LocalVideoSurface(context: Context) : FrameLayout(context) {
         holderCallback?.let { surface.holder.removeCallback(it) }
         holderCallback = null
         prepared = false
+        lastSeekRequestMs = -1L
         try { player?.stop() } catch (_: Exception) { }
         try { player?.release() } catch (_: Exception) { }
         player = null
@@ -473,44 +509,24 @@ private fun Waveform(
             levels[i] = if (weightTotal > 0f) (total / weightTotal).coerceIn(0f, 1f) else 0f
         }
 
-        // Random zero-level dropouts, separated by 3–7 seconds.
-        // Each holds at zero for 0.7–2 seconds; some have sharp edges, others fade smoothly.
-        data class WaveDip(val startMs: Long, val holdMs: Long, val rampMs: Long, val sharp: Boolean)
-        val dips = ArrayList<WaveDip>()
-        var nextStart = 0L
+        // Replace sharp downward spikes with smooth positive accents reaching full amplitude.
+        data class WaveAccent(val centerMs: Long, val widthMs: Long)
+        val accents = ArrayList<WaveAccent>()
+        var nextAccent = 0L
         var seed = 0x4D595DF4L
-        while (nextStart < durationMs + 8000L) {
+        while (nextAccent < durationMs + 8000L) {
             seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
-            val holdMs = 700L + (seed % 1301L)
+            nextAccent += 3000L + (seed % 4001L)
             seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
-            val sharp = (seed and 1L) == 0L
-            seed = (seed * 1664525L + 1013904223L) and 0x7FFFFFFFL
-            val rampMs = if (sharp) 0L else 180L + (seed % 421L)
-            nextStart += 3000L + (seed % 4001L)
-            dips.add(WaveDip(nextStart, holdMs, rampMs, sharp))
+            accents.add(WaveAccent(nextAccent, 500L + (seed % 1501L)))
         }
-
         for (i in 0..points) {
             val x = size.width * i / points
             val timeMs = (currentMs + (x / size.width - 0.5f) * visibleMs).toLong()
-            val dip = dips.firstOrNull { timeMs >= it.startMs - it.rampMs && timeMs <= it.startMs + it.holdMs + it.rampMs }
-                ?: continue
-            val factor = if (dip.sharp) {
-                if (timeMs >= dip.startMs && timeMs <= dip.startMs + dip.holdMs) 0f else 1f
-            } else {
-                when {
-                    timeMs < dip.startMs -> {
-                        val t = ((timeMs - (dip.startMs - dip.rampMs)).toFloat() / dip.rampMs).coerceIn(0f, 1f)
-                        0.5f + 0.5f * kotlin.math.cos(t * Math.PI).toFloat()
-                    }
-                    timeMs <= dip.startMs + dip.holdMs -> 0f
-                    else -> {
-                        val t = ((timeMs - dip.startMs - dip.holdMs).toFloat() / dip.rampMs).coerceIn(0f, 1f)
-                        0.5f - 0.5f * kotlin.math.cos(t * Math.PI).toFloat()
-                    }
-                }
-            }
-            levels[i] *= factor
+            val accent = accents.firstOrNull { kotlin.math.abs(timeMs - it.centerMs) <= it.widthMs / 2L } ?: continue
+            val normalized = (kotlin.math.abs(timeMs - accent.centerMs).toFloat() / (accent.widthMs / 2f)).coerceIn(0f, 1f)
+            val bump = 0.5f + 0.5f * kotlin.math.cos(normalized * Math.PI).toFloat()
+            levels[i] = max(levels[i], bump)
         }
 
         // Catmull-Rom style cubic segments create rounded, continuous peaks.
